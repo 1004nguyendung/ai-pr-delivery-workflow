@@ -12,6 +12,11 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.6.1` — 2026-12-05 (GitHub Actions CI + Localhost CSRF / DNS-Rebinding Guard)
+- **Hardened `dashboard/server.mjs`:** Added `isAllowedLocalRequest()` validating `Host`, `Origin`, and `Sec-Fetch-Site` headers to reject cross-site CSRF and DNS-rebinding requests with HTTP `403`.
+- **Added `.github/workflows/ci.yml`:** Automated CI running Python unit/property tests, Node visual-verify & dashboard HTTP/SSE tests, and `./scripts/security-check.sh .` on every push and PR.
+- **Expanded `tests/test_dashboard.mjs`:** Added unit & live HTTP CSRF/DNS-rebinding security tests (total suite now **36 passing tests**).
+
 ### `v1.6.0` — 2026-12-05 (Zero-Dependency Local Control Console Web UI)
 - **Added `dashboard/` (`server.mjs`, `config_store.mjs`, `runner.mjs`, `public/{index.html,styles.css,app.js}`):**
   - Localhost-only (`127.0.0.1:4310`) developer console with hot-reloadable multi-project environment profiles saved outside Git (`~/.pr-delivery-config.json`, `0600` permissions) and live FE/BE HTTP health checks.

@@ -15,6 +15,7 @@ import {
 } from "../dashboard/config_store.mjs";
 import {
   createDashboardServer,
+  isAllowedLocalRequest,
   parseUsageLogMarkdown,
   resolveSafeEvidenceFile,
 } from "../dashboard/server.mjs";
@@ -110,9 +111,19 @@ test("Live HTTP + SSE integration: hot-reload config, run security-scan job, and
     assert.equal(reloaded.config.profiles[0].name, "Updated Realtime Profile");
     assert.equal(reloaded.config.profiles[0].envMode, "fullstack-local");
 
-    // 3. Path traversal blocked over HTTP
+    // 3. Path traversal & cross-site CSRF blocked over HTTP
     const travRes = await fetch(`${base}/api/evidence-file?run=../../etc&file=passwd`);
     assert.equal(travRes.status, 404);
+
+    const csrfRes = await fetch(`${base}/api/jobs/run`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://evil.example",
+      },
+      body: JSON.stringify({ action: "security-scan" }),
+    });
+    assert.equal(csrfRes.status, 403);
 
     // 4. Start security-scan job & consume live SSE stream until completion
     const runRes = await fetch(`${base}/api/jobs/run`, {
@@ -133,6 +144,26 @@ test("Live HTTP + SSE integration: hot-reload config, run security-scan job, and
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Security invariant: isAllowedLocalRequest blocks DNS rebinding and cross-site CSRF", () => {
+  assert.equal(isAllowedLocalRequest({ host: "127.0.0.1:4310" }, "GET").ok, true);
+  assert.equal(
+    isAllowedLocalRequest(
+      { host: "localhost:4310", origin: "http://localhost:4310", "sec-fetch-site": "same-origin" },
+      "POST"
+    ).ok,
+    true
+  );
+  assert.equal(isAllowedLocalRequest({ host: "evil.example:4310" }, "GET").ok, false);
+  assert.equal(
+    isAllowedLocalRequest({ host: "127.0.0.1:4310", origin: "https://evil.example" }, "POST").ok,
+    false
+  );
+  assert.equal(
+    isAllowedLocalRequest({ host: "127.0.0.1:4310", "sec-fetch-site": "cross-site" }, "POST").ok,
+    false
+  );
 });
 
 test("validateAndNormalizeConfig falls back safely on empty/corrupted payload", () => {

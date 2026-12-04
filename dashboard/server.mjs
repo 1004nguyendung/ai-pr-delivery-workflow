@@ -50,6 +50,44 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+const ALLOWED_LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Guard localhost server against DNS rebinding and cross-site browser CSRF.
+ */
+export function isAllowedLocalRequest(headers, method = "GET") {
+  const hostHeader = String(headers?.host || "").trim();
+  if (hostHeader) {
+    try {
+      const parsedHost = new URL(`http://${hostHeader}`).hostname.toLowerCase();
+      if (!ALLOWED_LOCAL_HOSTS.has(parsedHost)) {
+        return { ok: false, reason: `Forbidden Host header: ${parsedHost}` };
+      }
+    } catch {
+      return { ok: false, reason: "Malformed Host header" };
+    }
+  }
+
+  const originHeader = String(headers?.origin || "").trim();
+  if (originHeader) {
+    try {
+      const parsedOrigin = new URL(originHeader).hostname.toLowerCase();
+      if (!ALLOWED_LOCAL_HOSTS.has(parsedOrigin)) {
+        return { ok: false, reason: `Forbidden cross-site Origin: ${originHeader}` };
+      }
+    } catch {
+      return { ok: false, reason: "Malformed Origin header" };
+    }
+  }
+
+  const fetchSite = String(headers?.["sec-fetch-site"] || "").trim().toLowerCase();
+  if (["POST", "PUT", "DELETE", "PATCH"].includes(method.toUpperCase()) && fetchSite === "cross-site") {
+    return { ok: false, reason: "Forbidden cross-site mutating request (Sec-Fetch-Site: cross-site)" };
+  }
+
+  return { ok: true, reason: null };
+}
+
 async function readJsonBody(req, maxBytes = 256 * 1024) {
   let raw = "";
   for await (const chunk of req) {
@@ -168,6 +206,10 @@ export function createDashboardServer({
 
   const server = http.createServer(async (req, res) => {
     try {
+      const guard = isAllowedLocalRequest(req.headers, req.method);
+      if (!guard.ok) {
+        return sendJson(res, 403, { error: guard.reason });
+      }
       const url = new URL(req.url, "http://127.0.0.1");
       const { pathname } = url;
 

@@ -1,5 +1,7 @@
 # AI PR Delivery Workflow
 
+[![CI](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml)
+
 A reusable **CLI Skill + Prompt Template + Rule System** for end-to-end Pull Request triage, implementation, adversarial self-review, AC-mapped evidence generation, and reviewer reply automation.
 
 Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, and **GitHub CLI (`gh`)** across Frontend and Backend repositories.
@@ -82,7 +84,7 @@ node dashboard/server.mjs
 - **Visual Evidence Output Viewer:** Play recorded E2E demo videos, inspect auto-boxed `[AC-x]` screenshots in a native modal lightbox, verify `network-proof.json` API calls, and copy `evidence-table.md` in one click.
 - **Usage Logs & Metrics:** Real-time KPI summary cards and searchable table backed by `~/.pr-delivery-usage-log.md`.
 
-### Automated Test Suite (35 Unit + Property-Based + HTTP/SSE Integration Tests)
+### Automated Test Suite (36 Unit + Property-Based + HTTP/SSE + CSRF Security Tests)
 ```bash
 python3 -m unittest discover -s tests -v
 node --test tests/test_visual_verify.mjs tests/test_dashboard.mjs
