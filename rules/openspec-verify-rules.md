@@ -1,6 +1,6 @@
 # OpenSpec & 3-Tier Visual Verification Rules
 
-- **Version:** `v1.0.0`
+- **Version:** `v1.1.0`
 - **Loaded At:** Step 1 (Spec/AC Intake) and Step 3 (Verify Gate for Epic, Task, and Bug)
 
 ---
@@ -28,4 +28,19 @@ Every Frontend / user-facing verification recording generated via `visual-verify
 1. **Visible Smooth Mouse Cursor & Click Ripple:** Never teleport clicks invisibly. Always use `driver.click()` / `driver.moveTo()` so viewers watch the SVG cursor move smoothly and trigger a click ripple on the target control.
 2. **Visible Data Entry:** Never use silent instant `fill()` alone when demonstrating user input. Use `driver.type()` (`pressSequentially` with visible typing delay) so viewers clearly read every entered value.
 3. **Clear Step Subtitles:** Every action and assertion must call `driver.step()` / `driver.click()` / `driver.type()` with a concise description displayed in the bottom subtitle bar (`[AC-x · Step N] <clear action>`) and exported to `subtitles.srt`.
-4. **Identical Visual Clarity on Screenshots:** Every AC screenshot must be captured via `driver.captureAC()` so the exact DOM `boundingBox()` is framed in red with an `[AC-x]` callout badge **and** the bottom subtitle bar remains visible in the image.
+4. **Identical Visual Clarity on Screenshots:** Every AC screenshot must be captured via `driver.captureAC()` so the exact DOM `boundingBox()` is framed in red with a compact `[AC-x] ✓` callout badge **and** the bottom subtitle bar remains visible in the image.
+
+---
+
+## O4. Mandatory Real-Environment Topology Rules (Zero Mock HTML Allowed)
+**Hard Rule:** PR visual evidence (screenshots & video) **must ALWAYS be recorded directly against the real application domain or real running local servers** — `page.setContent()` or static mock HTML is **strictly forbidden** and blocked by `VisualVerifyDriver.finalize()`.
+
+Choose the exact `--env-mode` required by the change scope:
+
+| Scenario | Mandatory `--env-mode` | Required Running Services | Automated Integrity Guard |
+| :--- | :--- | :--- | :--- |
+| **Post-deploy / Staging / Production Domain Verification** | `deployed` | Direct access to live domain (`--url https://<domain>`) + `--storage-state` auth session if login-gated | HTTP reachability check + live navigation proof in `network-proof.json` |
+| **FE-only change OR Backend already deployed on Dev Server** | `fe-local-be-dev` | **Frontend running locally** on exact port (`--fe-url http://localhost:<port>`) pointing to **deployed Dev Backend** (`--be-url https://<dev-api>`) | Verifies Dev BE reachable + FE local port ready (auto-spawns FE if `--fe-cmd` supplied) |
+| **Parallel FE + BE Task / Epic / Bug Fix (BE not yet deployed)** | `fullstack-local` | **BOTH Backend local** (`--be-url http://localhost:<be-port>`) **AND Frontend local** (`--fe-url http://localhost:<fe-port>`) running in parallel | Rejects remote `--be-url`; verifies BOTH ports healthy before launch; **HARD-FAILS** if FE accidentally calls a remote Dev BE instead of local BE (`network-proof.json`) |
+
+Every generated `evidence-table.md` **must** display the **Runtime Environment Proof** header (Mode, Frontend URL, Backend URL, count of verified live API calls, and Origin Integrity status).

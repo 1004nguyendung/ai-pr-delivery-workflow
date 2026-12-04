@@ -43,19 +43,32 @@ Or run in read-only audit mode first (stops at Checkpoint 1 without modifying fi
 Use skill pr-delivery in audit-only mode for PR https://github.com/<org>/<repo>/pull/<number>
 ```
 
-### OpenSpec & Playwright Visual Verification (Recorded Cursor + Subtitles + Auto-Boxed AC Screenshots)
+### OpenSpec & Real-Environment Playwright Visual Verification (Cursor + Subtitles + Auto-Boxed AC Screenshots + Origin Proof)
+Visual evidence **must** run against the real domain or real running local servers (never mock HTML). Three strict `--env-mode` topologies are enforced by `visual-verify/src/env_orchestrator.mjs`:
+
+1. **`deployed`** — Direct access to a live domain (`--url https://<domain>`).
+2. **`fe-local-be-dev`** — Backend is already deployed on Dev server; run Frontend locally on its port pointing to Dev BE (`--fe-url http://localhost:5173 --be-url https://<dev-api>`).
+3. **`fullstack-local`** — Task/Epic/Bug touches **both FE and BE in parallel**; **both** local Backend and local Frontend must be healthy on their ports (`--fe-url http://localhost:5173 --be-url http://localhost:8080`), and `network-proof.json` hard-fails if FE accidentally calls a remote Dev server.
+
 ```bash
 cd visual-verify && npm install && npm run setup && cd ..
 
-# 1. Scaffold a Playwright visual verify script directly from an OpenSpec delta spec:
+# (Once per auth-gated domain) Save real browser login session locally (gitignored *.auth.json):
+node visual-verify/src/cli.mjs auth-save --url https://dev.example.com/login --out /tmp/dev.auth.json
+
+# 1. Scaffold a visual verify script directly from an OpenSpec delta spec:
 node visual-verify/src/cli.mjs scaffold visual-verify/examples/sample-change.spec.md --out /tmp/verify.mjs
 
-# 2. Run the built-in interactive demo (records video with smooth mouse cursor, click ripples,
-#    character-by-character typing, bottom subtitles, .srt track, auto DOM-boxed [AC-x].png, and evidence-table.md):
-node visual-verify/src/cli.mjs demo --out-dir /tmp/pr-delivery-visual-demo
+# 2. Run against a REAL environment (choose deployed | fe-local-be-dev | fullstack-local):
+node visual-verify/src/cli.mjs run /tmp/verify.mjs \
+  --env-mode fullstack-local \
+  --fe-url http://localhost:5173 --fe-cmd "npm run dev -- --port 5173" --fe-cwd /path/to/fe \
+  --be-url http://localhost:8080 --be-cmd "./gradlew bootRun" --be-cwd /path/to/be \
+  --storage-state /tmp/dev.auth.json \
+  --out-dir ./evidence/my-pr
 
-# 3. Run your bound project verification script:
-VERIFY_BASE_URL=http://localhost:5173 node visual-verify/src/cli.mjs run /tmp/verify.mjs --out-dir ./evidence/my-pr
+# 3. Self-test fullstack-local pipeline (spins up real local HTTP FE + real local HTTP BE on live localhost ports):
+node visual-verify/src/cli.mjs demo --out-dir /tmp/pr-delivery-visual-demo
 ```
 
 ### Automated Test Suite (25 Unit + Property-Based Invariant Tests)

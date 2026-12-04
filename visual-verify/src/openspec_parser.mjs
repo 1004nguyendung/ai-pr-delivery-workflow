@@ -91,14 +91,20 @@ ${stepComments}
 
   return `/**
  * Auto-scaffolded Visual Verify Script from OpenSpec (${specName})
- * Run with: node src/cli.mjs run <this-file> --out-dir ./evidence/${specName}
+ *
+ * Run against REAL environment (never mock HTML):
+ *   - Deployed domain:
+ *       node visual-verify/src/cli.mjs run <this-file> --env-mode deployed --url https://<domain> --storage-state /tmp/auth.json --out-dir ./evidence/${specName}
+ *   - FE local + deployed Dev BE:
+ *       node visual-verify/src/cli.mjs run <this-file> --env-mode fe-local-be-dev --fe-url http://localhost:5173 --be-url https://<dev-api> --out-dir ./evidence/${specName}
+ *   - Full-stack parallel local (FE local + BE local):
+ *       node visual-verify/src/cli.mjs run <this-file> --env-mode fullstack-local --fe-url http://localhost:5173 --be-url http://localhost:8080 --out-dir ./evidence/${specName}
  */
 
 export const title = ${JSON.stringify(`OpenSpec Visual Verification: ${specName}`)};
 
-export async function run(page, driver) {
-  const baseUrl = process.env.VERIFY_BASE_URL || "http://localhost:3000";
-  await page.goto(baseUrl, { waitUntil: "networkidle" });
+export async function run(page, driver, env) {
+  await page.goto(env.feUrl, { waitUntil: "networkidle" });
 
 ${blocks}
 }

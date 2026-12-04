@@ -1,19 +1,20 @@
 /**
- * VisualVerifyDriver — Playwright E2E visual verification recorder.
+ * VisualVerifyDriver — Playwright E2E visual verification recorder for REAL environments.
  *
  * Injects non-invasive DOM overlays during test runs (zero app code changes):
  *  - Crisp SVG mouse cursor + click ripple animations
- *  - Smooth cursor trajectory (mouse.move with intermediate steps)
+ *  - Smooth cursor trajectory (mouse.move with easing steps)
  *  - Character-by-character typing (pressSequentially with visible delay)
  *  - High-contrast bottom subtitle bar describing each AC & step
- *  - Live DOM boundingBox() red highlight frame + [AC-x] badge
- *  - Automatic annotated AC screenshots + .srt subtitle track + .mp4 conversion
- *  - Automatic PR-ready evidence-table.md generation
+ *  - Live DOM boundingBox() red highlight frame + compact [AC-x] ✓ badge
+ *  - Real XHR/Fetch network capture & backend origin integrity guard (network-proof.json)
+ *  - Automatic annotated AC screenshots + .srt subtitle track + PR-ready evidence-table.md
  */
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { auditNetworkOrigin, normalizeOrigin } from "./env_orchestrator.mjs";
 
 export function formatSrtTime(ms) {
   const clamped = Math.max(0, Math.round(ms));
@@ -52,11 +53,40 @@ export function escapeMdCell(value) {
     .trim();
 }
 
-export function buildEvidenceTableMarkdown({ title, videoFile, captures }) {
+export function sanitizeNetworkEntry(req, res) {
+  const u = new URL(req.url());
+  const rtype = req.resourceType();
+  const isApi = rtype === "xhr" || rtype === "fetch";
+  return {
+    method: req.method(),
+    origin: u.origin,
+    pathname: u.pathname, // Intentionally omits query string to prevent token leaks
+    resourceType: rtype,
+    isApi,
+    status: res.status(),
+  };
+}
+
+export function buildEvidenceTableMarkdown({ title, videoFile, captures, envMeta, networkAudit }) {
   const lines = [
     `## AC Verification & Visual Evidence${title ? ` — ${title}` : ""}`,
     "",
   ];
+  if (envMeta) {
+    lines.push("### Runtime Environment Proof (No Mock HTML)");
+    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\``);
+    lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
+    lines.push(`- **Backend Target URL:** \`${envMeta.beUrl}\``);
+    if (networkAudit) {
+      lines.push(
+        `- **Verified Live API Calls:** \`${networkAudit.totalApiCalls}\` (Origin Integrity: ${
+          networkAudit.originValid ? "✅ Verified" : "❌ Mismatch Detected"
+        }, 5xx Errors: \`${networkAudit.serverErrors.length}\`)`
+      );
+      lines.push(`- **Network Proof Artifact:** \`network-proof.json\``);
+    }
+    lines.push("");
+  }
   if (videoFile) {
     lines.push(`- **Recorded E2E Demo Video (Cursor + Subtitles):** \`${videoFile}\``);
     lines.push(`- **Subtitle Track:** \`subtitles.srt\``);
@@ -132,7 +162,7 @@ const OVERLAY_INIT_SCRIPT = () => {
       }
       #__ai_highlight_tag {
         position: absolute;
-        left: -2px;
+        right: -2px;
         top: -32px;
         background: #E11D48;
         color: #FFFFFF;
@@ -250,7 +280,6 @@ const OVERLAY_INIT_SCRIPT = () => {
       box.style.display = "block";
       tagEl.textContent = tag || "";
       tagEl.style.display = tag ? "block" : "none";
-      // Flip tag inside/below if element is too close to viewport top
       if (top < 36) {
         tagEl.style.top = `${height + 6}px`;
       } else {
@@ -267,25 +296,44 @@ const OVERLAY_INIT_SCRIPT = () => {
 };
 
 export class VisualVerifyDriver {
-  constructor(page, { outDir, title = "", viewport = { width: 1280, height: 720 } }) {
+  constructor(
+    page,
+    { outDir, title = "", viewport = { width: 1280, height: 720 }, envMeta = null }
+  ) {
     this.page = page;
     this.outDir = path.resolve(outDir);
     this.title = title;
     this.viewport = viewport;
+    this.envMeta = envMeta;
     this.startedAt = Date.now();
     this.cursorPos = { x: 40, y: 40 };
     this.stepIndex = 0;
     this.cues = [];
     this.captures = [];
+    this.networkLog = [];
+    this.navigatedUrls = [];
     fs.mkdirSync(this.outDir, { recursive: true });
   }
 
   async init() {
     await this.page.addInitScript(OVERLAY_INIT_SCRIPT);
+    this.page.on("response", (res) => {
+      try {
+        const req = res.request();
+        const url = req.url();
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+          if (req.isNavigationRequest() && req.frame() === this.page.mainFrame()) {
+            this.navigatedUrls.push(url);
+          }
+          this.networkLog.push(sanitizeNetworkEntry(req, res));
+        }
+      } catch {
+        // Ignore non-HTTP or aborted requests
+      }
+    });
   }
 
   async _syncOverlay() {
-    // Re-ensure overlay exists after full navigations or setContent
     await this.page.evaluate(OVERLAY_INIT_SCRIPT);
     await this.page.evaluate(
       ({ x, y }) => window.__aiVerify?.moveCursor(x, y),
@@ -344,7 +392,6 @@ export class VisualVerifyDriver {
     const sy = this.cursorPos.y;
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      // Ease-in-out cubic for natural cursor movement
       const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
       const nx = Math.round(sx + (x - sx) * ease);
       const ny = Math.round(sy + (y - sy) * ease);
@@ -386,8 +433,6 @@ export class VisualVerifyDriver {
 
   async captureAC(acId, locator, caption, { passed = true, boxLabel = null } = {}) {
     await this.step(acId, caption, 300);
-    // Keep the floating callout badge compact so it never covers adjacent inputs;
-    // full description is rendered cleanly in the bottom subtitle bar.
     const compactTag = boxLabel || `[${acId}] ${passed ? "✓" : "✗"}`;
     await this.highlight(locator, compactTag);
     await this.page.waitForTimeout(300);
@@ -404,11 +449,28 @@ export class VisualVerifyDriver {
     return filePath;
   }
 
-  async finalize(context) {
+  async finalize(context, { strictOrigin = true } = {}) {
     const endMs = Date.now() - this.startedAt;
     if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
       this.cues[this.cues.length - 1].endMs = endMs + 500;
     }
+
+    // Hard Integrity Check: real verification must navigate to a live HTTP/HTTPS URL (no setContent mock)
+    if (this.envMeta && this.navigatedUrls.length === 0) {
+      await context.close();
+      throw new Error(
+        "[BLOCKED] No live HTTP/HTTPS navigation detected (page.setContent / mock HTML is forbidden for PR evidence)."
+      );
+    }
+
+    const feOrigin = this.envMeta?.feUrl ? normalizeOrigin(this.envMeta.feUrl) : null;
+    const networkAudit = this.envMeta
+      ? auditNetworkOrigin(this.networkLog, {
+          envMode: this.envMeta.envMode,
+          expectedApiOrigin: this.envMeta.expectedApiOrigin,
+          feOrigin,
+        })
+      : null;
 
     const videoObj = this.page.video();
     await context.close();
@@ -423,7 +485,6 @@ export class VisualVerifyDriver {
       }
       finalVideoFile = "demo.webm";
 
-      // Convert to GitHub/QuickTime-friendly H.264 MP4 if ffmpeg is available
       const targetMp4 = path.join(this.outDir, "demo.mp4");
       try {
         execFileSync(
@@ -446,9 +507,25 @@ export class VisualVerifyDriver {
         );
         finalVideoFile = "demo.mp4";
       } catch {
-        // Keep demo.webm gracefully when ffmpeg is unavailable
+        // Keep demo.webm gracefully when libx264 ffmpeg is unavailable
       }
     }
+
+    const networkProofPath = path.join(this.outDir, "network-proof.json");
+    fs.writeFileSync(
+      networkProofPath,
+      JSON.stringify(
+        {
+          environment: this.envMeta,
+          navigatedUrls: this.navigatedUrls,
+          audit: networkAudit,
+          apiCalls: this.networkLog.filter((n) => n.isApi),
+        },
+        null,
+        2
+      ),
+      "utf-8"
+    );
 
     const srtPath = path.join(this.outDir, "subtitles.srt");
     fs.writeFileSync(srtPath, buildSrt(this.cues), "utf-8");
@@ -457,22 +534,32 @@ export class VisualVerifyDriver {
       title: this.title,
       videoFile: finalVideoFile,
       captures: this.captures,
+      envMeta: this.envMeta,
+      networkAudit,
     });
     const tablePath = path.join(this.outDir, "evidence-table.md");
     fs.writeFileSync(tablePath, tableMd, "utf-8");
+
+    if (strictOrigin && networkAudit && !networkAudit.originValid) {
+      const bad = networkAudit.wrongOriginCalls.map((c) => `${c.method} ${c.origin}${c.pathname}`).join(", ");
+      throw new Error(
+        `[BLOCKED] Backend origin mismatch in mode '${this.envMeta.envMode}'! Expected '${this.envMeta.expectedApiOrigin}' but FE called remote server: ${bad}`
+      );
+    }
 
     return {
       outDir: this.outDir,
       videoPath: finalVideoFile ? path.join(this.outDir, finalVideoFile) : null,
       srtPath,
       tablePath,
+      networkProofPath,
+      networkAudit,
       captures: this.captures,
     };
   }
 }
 
 export async function launchBrowser(playwright, { headless = true } = {}) {
-  // Prefer local Chrome channel to avoid 300MB redundant Chromium downloads
   const attempts = [
     { channel: "chrome", headless },
     { headless },

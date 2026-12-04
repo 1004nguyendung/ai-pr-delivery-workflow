@@ -12,6 +12,19 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.5.0` — 2026-12-05 (Real-Environment Full-Stack Orchestrator, Auth Sessions & API Origin Proof)
+- **Trigger:** Self-reviewing `v1.4.0` identified a critical real-world gap: visual verification lacked strict enforcement of live target domains, local FE/BE port orchestration for parallel full-stack work, auth session persistence, and runtime verification that FE actually talks to the intended Backend origin.
+- **Added `visual-verify/src/env_orchestrator.mjs`:**
+  - Enforces 3 explicit environment modes: `deployed` (direct domain access), `fe-local-be-dev` (FE local port -> deployed Dev BE), and `fullstack-local` (mandatory parallel FE local + BE local health-checked & managed lifecycle).
+  - Adds `recommendEnvMode()` deterministic resolver and `auditNetworkOrigin()` guard catching misconfigured FE `.env` pointing to remote Dev BE during local full-stack verification.
+- **Upgraded `visual-verify/src/driver.mjs` & `cli.mjs`:**
+  - Hard-blocks `page.setContent()` / mock HTML for PR evidence (`navigatedUrls.length === 0`).
+  - Records sanitized `network-proof.json` (no query tokens/cookies/PII) and embeds **Runtime Environment Proof** directly into `evidence-table.md`.
+  - Adds `auth-save` + `--storage-state` for authenticated staging/dev/local web apps.
+  - Replaced static HTML demo with a real two-server `fullstack-local` HTTP FE -> HTTP BE verification test.
+  - Repositioned compact `[AC-x] ✓` tag to top-right so it never covers left-aligned form inputs.
+- **Updated `rules/openspec-verify-rules.md` (`v1.0.0 → v1.1.0`) & `prompts/05-openspec-visual-verify.md`:** Codified mandatory real-environment topology rules (O4).
+
 ### `v1.4.0` — 2026-12-05 (OpenSpec Integration + Playwright Visual Verify Recorder)
 - **Added `visual-verify/` Playwright Visual Verification Module:**
   - `visual-verify/src/driver.mjs`: Non-invasive Playwright overlay injecting a smooth SVG mouse cursor, click ripple animations, character-by-character typing (`pressSequentially`), high-contrast bottom step subtitle bar, live DOM `boundingBox()` red highlight frames with compact `[AC-x] ✓` callout tags (refined after visual inspection caught long callout tags overlapping adjacent inputs), `.srt` subtitle export, optional `.mp4` conversion, and automatic PR-ready `evidence-table.md`.
