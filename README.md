@@ -8,7 +8,7 @@ Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, 
 
 ## Packaging & Reusability
 
-- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
+- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`, `visual-verify/src/cli.mjs`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
 - **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
 
 ---
@@ -43,11 +43,27 @@ Or run in read-only audit mode first (stops at Checkpoint 1 without modifying fi
 Use skill pr-delivery in audit-only mode for PR https://github.com/<org>/<repo>/pull/<number>
 ```
 
-### Automated Test Suite (Unit + Property-Based Invariant Tests)
+### OpenSpec & Playwright Visual Verification (Recorded Cursor + Subtitles + Auto-Boxed AC Screenshots)
+```bash
+cd visual-verify && npm install && npm run setup && cd ..
+
+# 1. Scaffold a Playwright visual verify script directly from an OpenSpec delta spec:
+node visual-verify/src/cli.mjs scaffold visual-verify/examples/sample-change.spec.md --out /tmp/verify.mjs
+
+# 2. Run the built-in interactive demo (records video with smooth mouse cursor, click ripples,
+#    character-by-character typing, bottom subtitles, .srt track, auto DOM-boxed [AC-x].png, and evidence-table.md):
+node visual-verify/src/cli.mjs demo --out-dir /tmp/pr-delivery-visual-demo
+
+# 3. Run your bound project verification script:
+VERIFY_BASE_URL=http://localhost:5173 node visual-verify/src/cli.mjs run /tmp/verify.mjs --out-dir ./evidence/my-pr
+```
+
+### Automated Test Suite (25 Unit + Property-Based Invariant Tests)
 ```bash
 python3 -m unittest discover -s tests -v
+node --test tests/test_visual_verify.mjs
 ```
-Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, and safe `install.sh` backup behavior.
+Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, safe `install.sh` backup behavior, OpenSpec scenario scaffolding, SRT timestamp invariants, and visual evidence table escaping.
 
 ---
 
@@ -85,6 +101,7 @@ See full Mermaid diagram and exception branches in [`docs/workflow-diagram.md`](
 | [`rules/engineering-rules.md`](rules/engineering-rules.md) | Step 1, 2, 4 | Scoped diffs, Fix vs Refute discipline, git/worktree safety, commit & reply standards, zero-secret hygiene. |
 | [`rules/adversarial-review-rules.md`](rules/adversarial-review-rules.md) | Step 3 (and `--deep-audit`) | Three adversarial lenses: Performance (`100x faster`), Minimalism (`Delete half`), and Correctness (`Property tests, implicit invariants & counterexamples`). |
 | [`rules/ac-evidence-rules.md`](rules/ac-evidence-rules.md) | Step 1, 3, 4 | Hard gate requiring 1-to-1 AC Evidence on every PR and annotated screenshots (`[AC-x]`) on every Frontend PR. |
+| [`rules/openspec-verify-rules.md`](rules/openspec-verify-rules.md) | Step 1, 3 | OpenSpec (`GIVEN/WHEN/THEN`) integration, 3-tier Epic/Task/Bug verification matrix, and recorded visual proof standards (cursor + typing + subtitles + DOM-boxed screenshots). |
 | [`rules/CHANGELOG.md`](rules/CHANGELOG.md) | All versions | Versioned history of rule updates, bug-driven rule additions, and retired/refined rules. |
 
 ---

@@ -1,9 +1,13 @@
 .DS_Store
 __pycache__/
 *.pyc
+node_modules/
+evidence/
 .env
 .env.*
 !.env.example
 *.local.md
 *.png
 *.jpg
+*.mp4
+*.webm

@@ -12,6 +12,13 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.4.0` — 2026-12-05 (OpenSpec Integration + Playwright Visual Verify Recorder)
+- **Added `visual-verify/` Playwright Visual Verification Module:**
+  - `visual-verify/src/driver.mjs`: Non-invasive Playwright overlay injecting a smooth SVG mouse cursor, click ripple animations, character-by-character typing (`pressSequentially`), high-contrast bottom step subtitle bar, live DOM `boundingBox()` red highlight frames with compact `[AC-x] ✓` callout tags (refined after visual inspection caught long callout tags overlapping adjacent inputs), `.srt` subtitle export, optional `.mp4` conversion, and automatic PR-ready `evidence-table.md`.
+  - `visual-verify/src/openspec_parser.mjs` & `visual-verify/src/cli.mjs`: Parses OpenSpec delta specs (`ADDED`/`MODIFIED`/`REMOVED` + `#### Scenario:` `GIVEN`/`WHEN`/`THEN`), scaffolds runnable Playwright verification scripts (`scaffold`), runs bound scripts (`run`), and ships a self-contained interactive `demo`.
+- **Added `rules/openspec-verify-rules.md` & `prompts/05-openspec-visual-verify.md`:** Codifies OpenSpec spec-driven intake and 3-tier Epic/Task/Bug verification standards.
+- **Added `tests/test_visual_verify.mjs`:** 6 Node unit & invariant tests (total suite now **25 passing tests** across Python + Node).
+
 ### `v1.3.0` — 2026-12-04 (Hardened CLI Scripts + 19 Unit & Property-Based Invariant Tests)
 - **Trigger:** Self-auditing the workflow's own scripts against `rules/adversarial-review-rules.md` (Lens 3) uncovered 6 concrete tooling defects (no GraphQL unresolved/resolved thread separation, unreadable bitmap font in `annotate-evidence.py`, unescaped Markdown pipes in `log-run.sh`, hardcoded `/tmp` file in `security-check.sh`, unsafe `rm -rf` in `install.sh`, and zero automated tests).
 - **Hardened CLI Tooling:**

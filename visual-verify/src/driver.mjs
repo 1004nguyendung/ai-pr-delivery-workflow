@@ -1,0 +1,491 @@
+/**
+ * VisualVerifyDriver — Playwright E2E visual verification recorder.
+ *
+ * Injects non-invasive DOM overlays during test runs (zero app code changes):
+ *  - Crisp SVG mouse cursor + click ripple animations
+ *  - Smooth cursor trajectory (mouse.move with intermediate steps)
+ *  - Character-by-character typing (pressSequentially with visible delay)
+ *  - High-contrast bottom subtitle bar describing each AC & step
+ *  - Live DOM boundingBox() red highlight frame + [AC-x] badge
+ *  - Automatic annotated AC screenshots + .srt subtitle track + .mp4 conversion
+ *  - Automatic PR-ready evidence-table.md generation
+ */
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+export function formatSrtTime(ms) {
+  const clamped = Math.max(0, Math.round(ms));
+  const hours = Math.floor(clamped / 3600000);
+  const minutes = Math.floor((clamped % 3600000) / 60000);
+  const seconds = Math.floor((clamped % 60000) / 1000);
+  const millis = clamped % 1000;
+  return (
+    String(hours).padStart(2, "0") +
+    ":" +
+    String(minutes).padStart(2, "0") +
+    ":" +
+    String(seconds).padStart(2, "0") +
+    "," +
+    String(millis).padStart(3, "0")
+  );
+}
+
+export function buildSrt(cues) {
+  return (
+    cues
+      .map((cue, idx) => {
+        const start = formatSrtTime(cue.startMs);
+        const end = formatSrtTime(Math.max(cue.endMs, cue.startMs + 400));
+        const text = String(cue.text || "").replace(/\r?\n/g, " ").trim();
+        return `${idx + 1}\n${start} --> ${end}\n${text}\n`;
+      })
+      .join("\n") + (cues.length ? "\n" : "")
+  );
+}
+
+export function escapeMdCell(value) {
+  return String(value ?? "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim();
+}
+
+export function buildEvidenceTableMarkdown({ title, videoFile, captures }) {
+  const lines = [
+    `## AC Verification & Visual Evidence${title ? ` — ${title}` : ""}`,
+    "",
+  ];
+  if (videoFile) {
+    lines.push(`- **Recorded E2E Demo Video (Cursor + Subtitles):** \`${videoFile}\``);
+    lines.push(`- **Subtitle Track:** \`subtitles.srt\``);
+    lines.push("");
+  }
+  lines.push("| AC ID | Verification Step / Expected Outcome | Status | Annotated Screenshot Evidence |");
+  lines.push("| :--- | :--- | :-: | :--- |");
+  for (const cap of captures) {
+    const statusBadge = cap.passed ? "✅ Pass" : "❌ Fail";
+    const imgRef = cap.relativePath
+      ? `![${escapeMdCell(cap.acId)}](${cap.relativePath})`
+      : "*(no image)*";
+    lines.push(
+      `| ${escapeMdCell(cap.acId)} | ${escapeMdCell(cap.caption)} | ${statusBadge} | ${imgRef} |`
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+const OVERLAY_INIT_SCRIPT = () => {
+  if (window.__AI_VERIFY_OVERLAY_INSTALLED__) return;
+  window.__AI_VERIFY_OVERLAY_INSTALLED__ = true;
+
+  function ensureOverlay() {
+    if (!document.body) return null;
+    let root = document.getElementById("__ai_verify_root");
+    if (root) return root;
+
+    const style = document.createElement("style");
+    style.id = "__ai_verify_style";
+    style.textContent = `
+      #__ai_verify_root {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 2147483647;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      #__ai_cursor {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 28px;
+        height: 28px;
+        transform: translate(-3px, -3px);
+        transition: transform 0.03s linear;
+        filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
+      }
+      .__ai_ripple {
+        position: fixed;
+        width: 14px;
+        height: 14px;
+        margin-left: -7px;
+        margin-top: -7px;
+        border-radius: 9999px;
+        border: 3px solid #E11D48;
+        background: rgba(225, 29, 72, 0.25);
+        animation: __ai_ripple_anim 0.55s ease-out forwards;
+      }
+      @keyframes __ai_ripple_anim {
+        0% { transform: scale(0.6); opacity: 1; }
+        100% { transform: scale(3.6); opacity: 0; }
+      }
+      #__ai_highlight {
+        position: fixed;
+        display: none;
+        border: 3.5px solid #E11D48;
+        border-radius: 8px;
+        background: rgba(225, 29, 72, 0.08);
+        box-shadow: 0 0 0 3px rgba(255,255,255,0.85), 0 8px 24px rgba(225,29,72,0.28);
+        box-sizing: border-box;
+      }
+      #__ai_highlight_tag {
+        position: absolute;
+        left: -2px;
+        top: -32px;
+        background: #E11D48;
+        color: #FFFFFF;
+        font-size: 13px;
+        font-weight: 700;
+        padding: 4px 10px;
+        border-radius: 6px;
+        white-space: nowrap;
+        letter-spacing: 0.02em;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+      }
+      #__ai_subtitle {
+        position: fixed;
+        left: 50%;
+        bottom: 22px;
+        transform: translateX(-50%);
+        max-width: 88vw;
+        background: rgba(15, 23, 42, 0.92);
+        color: #F8FAFC;
+        border: 1.5px solid rgba(248, 250, 252, 0.22);
+        border-radius: 10px;
+        padding: 10px 18px;
+        font-size: 16px;
+        line-height: 1.4;
+        font-weight: 600;
+        text-align: center;
+        box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+        display: none;
+      }
+      #__ai_subtitle .__ai_sub_badge {
+        display: inline-block;
+        background: #E11D48;
+        color: #FFFFFF;
+        font-size: 12px;
+        font-weight: 800;
+        padding: 2px 8px;
+        border-radius: 5px;
+        margin-right: 8px;
+        vertical-align: middle;
+      }
+    `;
+    document.head.appendChild(style);
+
+    root = document.createElement("div");
+    root.id = "__ai_verify_root";
+    root.innerHTML = `
+      <div id="__ai_highlight"><div id="__ai_highlight_tag"></div></div>
+      <div id="__ai_subtitle"></div>
+      <div id="__ai_cursor">
+        <svg viewBox="0 0 28 28" width="28" height="28" xmlns="http://www.w3.org/2000/svg">
+          <path d="M4 2 L4 23 L10.2 17.4 L14.6 25.5 L17.9 23.8 L13.4 15.8 L21.5 15.2 Z"
+                fill="#111827" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </div>
+    `;
+    document.body.appendChild(root);
+    return root;
+  }
+
+  window.__aiVerify = {
+    moveCursor(x, y) {
+      ensureOverlay();
+      const el = document.getElementById("__ai_cursor");
+      if (el) {
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+      }
+    },
+    clickRipple(x, y) {
+      const root = ensureOverlay();
+      if (!root) return;
+      const r = document.createElement("div");
+      r.className = "__ai_ripple";
+      r.style.left = `${x}px`;
+      r.style.top = `${y}px`;
+      root.appendChild(r);
+      setTimeout(() => r.remove(), 600);
+    },
+    setSubtitle(badge, text) {
+      ensureOverlay();
+      const sub = document.getElementById("__ai_subtitle");
+      if (!sub) return;
+      if (!text) {
+        sub.style.display = "none";
+        return;
+      }
+      sub.style.display = "block";
+      sub.innerHTML = "";
+      if (badge) {
+        const span = document.createElement("span");
+        span.className = "__ai_sub_badge";
+        span.textContent = badge;
+        sub.appendChild(span);
+      }
+      sub.appendChild(document.createTextNode(text));
+    },
+    setHighlight(rect, tag) {
+      ensureOverlay();
+      const box = document.getElementById("__ai_highlight");
+      const tagEl = document.getElementById("__ai_highlight_tag");
+      if (!box || !tagEl) return;
+      if (!rect) {
+        box.style.display = "none";
+        return;
+      }
+      const pad = 6;
+      const left = Math.max(2, rect.x - pad);
+      const top = Math.max(2, rect.y - pad);
+      const width = Math.max(8, rect.width + pad * 2);
+      const height = Math.max(8, rect.height + pad * 2);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${width}px`;
+      box.style.height = `${height}px`;
+      box.style.display = "block";
+      tagEl.textContent = tag || "";
+      tagEl.style.display = tag ? "block" : "none";
+      // Flip tag inside/below if element is too close to viewport top
+      if (top < 36) {
+        tagEl.style.top = `${height + 6}px`;
+      } else {
+        tagEl.style.top = "-32px";
+      }
+    },
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", ensureOverlay);
+  } else {
+    ensureOverlay();
+  }
+};
+
+export class VisualVerifyDriver {
+  constructor(page, { outDir, title = "", viewport = { width: 1280, height: 720 } }) {
+    this.page = page;
+    this.outDir = path.resolve(outDir);
+    this.title = title;
+    this.viewport = viewport;
+    this.startedAt = Date.now();
+    this.cursorPos = { x: 40, y: 40 };
+    this.stepIndex = 0;
+    this.cues = [];
+    this.captures = [];
+    fs.mkdirSync(this.outDir, { recursive: true });
+  }
+
+  async init() {
+    await this.page.addInitScript(OVERLAY_INIT_SCRIPT);
+  }
+
+  async _syncOverlay() {
+    // Re-ensure overlay exists after full navigations or setContent
+    await this.page.evaluate(OVERLAY_INIT_SCRIPT);
+    await this.page.evaluate(
+      ({ x, y }) => window.__aiVerify?.moveCursor(x, y),
+      this.cursorPos
+    );
+  }
+
+  _recordCue(badge, text) {
+    const now = Date.now() - this.startedAt;
+    if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
+      this.cues[this.cues.length - 1].endMs = now;
+    }
+    this.cues.push({
+      startMs: now,
+      endMs: null,
+      text: badge ? `[${badge}] ${text}` : text,
+    });
+  }
+
+  async step(acId, text, pauseMs = 550) {
+    this.stepIndex += 1;
+    const badge = acId ? `${acId} · Step ${this.stepIndex}` : `Step ${this.stepIndex}`;
+    await this._syncOverlay();
+    await this.page.evaluate(({ b, t }) => window.__aiVerify?.setSubtitle(b, t), {
+      b: badge,
+      t: text,
+    });
+    this._recordCue(badge, text);
+    if (pauseMs > 0) {
+      await this.page.waitForTimeout(pauseMs);
+    }
+  }
+
+  async highlight(locator, tag = "") {
+    await this._syncOverlay();
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    if (!box) {
+      throw new Error(`Cannot highlight locator '${tag}': element has no visible bounding box.`);
+    }
+    await this.page.evaluate(({ r, t }) => window.__aiVerify?.setHighlight(r, t), {
+      r: box,
+      t: tag,
+    });
+    return box;
+  }
+
+  async clearHighlight() {
+    await this._syncOverlay();
+    await this.page.evaluate(() => window.__aiVerify?.setHighlight(null, ""));
+  }
+
+  async moveTo(x, y, steps = 20) {
+    await this._syncOverlay();
+    const sx = this.cursorPos.x;
+    const sy = this.cursorPos.y;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      // Ease-in-out cubic for natural cursor movement
+      const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const nx = Math.round(sx + (x - sx) * ease);
+      const ny = Math.round(sy + (y - sy) * ease);
+      await this.page.mouse.move(nx, ny);
+      await this.page.evaluate(({ cx, cy }) => window.__aiVerify?.moveCursor(cx, cy), {
+        cx: nx,
+        cy: ny,
+      });
+      await this.page.waitForTimeout(16);
+    }
+    this.cursorPos = { x, y };
+  }
+
+  async click(locator, acId, subtitle, { tag = acId, pauseAfterMs = 450 } = {}) {
+    await this.step(acId, subtitle, 250);
+    const box = await this.highlight(locator, tag);
+    const cx = Math.round(box.x + box.width / 2);
+    const cy = Math.round(box.y + box.height / 2);
+    await this.moveTo(cx, cy, 22);
+    await this.page.evaluate(({ x, y }) => window.__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
+    await locator.click();
+    await this.page.waitForTimeout(pauseAfterMs);
+  }
+
+  async type(locator, value, acId, subtitle, { tag = acId, clear = true, delayMs = 65, pauseAfterMs = 450 } = {}) {
+    await this.step(acId, subtitle, 250);
+    const box = await this.highlight(locator, tag);
+    const cx = Math.round(box.x + Math.min(box.width / 2, 48));
+    const cy = Math.round(box.y + box.height / 2);
+    await this.moveTo(cx, cy, 20);
+    await this.page.evaluate(({ x, y }) => window.__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
+    await locator.click();
+    if (clear) {
+      await locator.fill("");
+    }
+    await locator.pressSequentially(String(value), { delay: delayMs });
+    await this.page.waitForTimeout(pauseAfterMs);
+  }
+
+  async captureAC(acId, locator, caption, { passed = true, boxLabel = null } = {}) {
+    await this.step(acId, caption, 300);
+    // Keep the floating callout badge compact so it never covers adjacent inputs;
+    // full description is rendered cleanly in the bottom subtitle bar.
+    const compactTag = boxLabel || `[${acId}] ${passed ? "✓" : "✗"}`;
+    await this.highlight(locator, compactTag);
+    await this.page.waitForTimeout(300);
+    const safeName = acId.replace(/[^A-Za-z0-9_-]+/g, "_") + ".png";
+    const filePath = path.join(this.outDir, safeName);
+    await this.page.screenshot({ path: filePath, fullPage: false });
+    this.captures.push({
+      acId,
+      caption,
+      passed,
+      filePath,
+      relativePath: safeName,
+    });
+    return filePath;
+  }
+
+  async finalize(context) {
+    const endMs = Date.now() - this.startedAt;
+    if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
+      this.cues[this.cues.length - 1].endMs = endMs + 500;
+    }
+
+    const videoObj = this.page.video();
+    await context.close();
+
+    let finalVideoFile = null;
+    if (videoObj) {
+      const rawWebm = await videoObj.path();
+      const targetWebm = path.join(this.outDir, "demo.webm");
+      if (rawWebm !== targetWebm && fs.existsSync(rawWebm)) {
+        fs.copyFileSync(rawWebm, targetWebm);
+        fs.unlinkSync(rawWebm);
+      }
+      finalVideoFile = "demo.webm";
+
+      // Convert to GitHub/QuickTime-friendly H.264 MP4 if ffmpeg is available
+      const targetMp4 = path.join(this.outDir, "demo.mp4");
+      try {
+        execFileSync(
+          "ffmpeg",
+          [
+            "-y",
+            "-i",
+            targetWebm,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-crf",
+            "22",
+            targetMp4,
+          ],
+          { stdio: "ignore" }
+        );
+        finalVideoFile = "demo.mp4";
+      } catch {
+        // Keep demo.webm gracefully when ffmpeg is unavailable
+      }
+    }
+
+    const srtPath = path.join(this.outDir, "subtitles.srt");
+    fs.writeFileSync(srtPath, buildSrt(this.cues), "utf-8");
+
+    const tableMd = buildEvidenceTableMarkdown({
+      title: this.title,
+      videoFile: finalVideoFile,
+      captures: this.captures,
+    });
+    const tablePath = path.join(this.outDir, "evidence-table.md");
+    fs.writeFileSync(tablePath, tableMd, "utf-8");
+
+    return {
+      outDir: this.outDir,
+      videoPath: finalVideoFile ? path.join(this.outDir, finalVideoFile) : null,
+      srtPath,
+      tablePath,
+      captures: this.captures,
+    };
+  }
+}
+
+export async function launchBrowser(playwright, { headless = true } = {}) {
+  // Prefer local Chrome channel to avoid 300MB redundant Chromium downloads
+  const attempts = [
+    { channel: "chrome", headless },
+    { headless },
+  ];
+  let lastErr = null;
+  for (const opts of attempts) {
+    try {
+      return await playwright.chromium.launch(opts);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(
+    `Failed to launch Chrome/Chromium via Playwright: ${lastErr?.message || lastErr}`
+  );
+}

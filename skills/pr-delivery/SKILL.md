@@ -12,9 +12,9 @@ description: >-
 
 ## Rule & Prompt Resolution
 Resolve relative paths from this skill's repository root (`../../rules/`, `../../prompts/`, `../../scripts/`):
-- **Step 1 Rules:** `rules/engineering-rules.md` (R1–R3, R5) + `rules/ac-evidence-rules.md` (E1)
+- **Step 1 Rules:** `rules/engineering-rules.md` (R1–R3, R5) + `rules/ac-evidence-rules.md` (E1) + `rules/openspec-verify-rules.md` (O1 when `openspec/` exists)
 - **Step 2 Rules:** `rules/engineering-rules.md` (R3, R5)
-- **Step 3 Rules:** `rules/adversarial-review-rules.md` (Lenses 1–3) + `rules/ac-evidence-rules.md` (E2, E4)
+- **Step 3 Rules:** `rules/adversarial-review-rules.md` (Lenses 1–3) + `rules/ac-evidence-rules.md` (E2, E4) + `rules/openspec-verify-rules.md` (O2–O3)
 - **Step 4 Rules:** `rules/engineering-rules.md` (R4, R5) + `rules/ac-evidence-rules.md` (E3)
 
 Read the applicable rule files before executing each step.
@@ -47,7 +47,7 @@ Read the applicable rule files before executing each step.
    - **Lens 3 (`Invariants & Property Test`):** List 2–5 implicit invariants, hunt counterexamples (null/boundary/concurrency/enum/limit), and verify regression/property test coverage.
 3. Run **AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic PR:** Collect sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
-   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. (use `scripts/annotate-evidence.py` when raw screenshots are provided).
+   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. — either via `visual-verify/src/cli.mjs` (recorded video with visible mouse cursor + click ripple + step subtitles + auto DOM-boxed `[AC-x].png` + `evidence-table.md`) or via `scripts/annotate-evidence.py` for static captures.
 4. Run security scan (`scripts/security-check.sh` on staged/diff files).
 5. **Exception Handling:**
    - **Exception Branch 3 (Verify/Security Fail or Counterexample Found):** Halt immediately, report exact failing step & error output, record `STATUS=FAIL` via `scripts/log-run.sh`, retry fix at most **2 times** within scope, then escalate to human.
