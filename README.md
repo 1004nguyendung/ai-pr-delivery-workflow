@@ -1,0 +1,85 @@
+# AI PR Delivery Workflow
+
+A reusable **CLI Skill + Prompt Template + Rule System** for end-to-end Pull Request triage, implementation, adversarial self-review, AC-mapped evidence generation, and reviewer reply automation.
+
+Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, and **GitHub CLI (`gh`)** across Frontend and Backend repositories.
+
+---
+
+## Packaging & Reusability
+
+- **Packaging formats:** `CLI` (`install.sh`, `scripts/log-run.sh`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
+- **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
+
+---
+
+## Quick Start (3 Steps to Re-run)
+
+### Step 1: Clone the repository
+```bash
+git clone https://github.com/1004nguyendung/ai-pr-delivery-workflow.git
+cd ai-pr-delivery-workflow
+```
+
+### Step 2: Install the CLI skill locally
+```bash
+chmod +x install.sh scripts/*.sh
+./install.sh
+```
+This links `skills/pr-delivery` into `~/.gemini/config/skills/pr-delivery` (Antigravity CLI) and `~/.claude/skills/pr-delivery` (Claude Code). For Cursor, reference `skills/pr-delivery/SKILL.md` and `rules/*.md`.
+
+### Step 3: Run on any PR or Ticket
+Open your target git repository in your AI CLI and invoke the skill:
+```text
+Use skill pr-delivery to audit and process PR https://github.com/<org>/<repo>/pull/<number>
+```
+Or run in read-only audit mode first (stops at Checkpoint 1 without modifying files):
+```text
+Use skill pr-delivery in audit-only mode for PR https://github.com/<org>/<repo>/pull/<number>
+```
+
+---
+
+## End-to-End Workflow (5 Steps + 2 Human Checkpoints)
+
+See full Mermaid diagram and exception branches in [`docs/workflow-diagram.md`](docs/workflow-diagram.md).
+
+1. **Step 1 — Intake, AC Extraction & Triage *(AI)***: Fetches PR diff, CI status, merge conflicts, and all bot/human review comments via `gh`; extracts `AC-1..AC-N`; classifies comments into `FIX` vs `REFUTE` vs `NEEDS_CLARIFICATION`.
+2. **🛑 Checkpoint 1 — Human Plan & Triage Approval *(Human)***: AI **must stop before editing any file**. Developer confirms which comments to fix vs refute, and confirms AC checklist.
+3. **Step 2 — Scoped Implementation / Fix *(AI)***: Applies approved changes cleanly (in an isolated branch/worktree when appropriate), strictly following `rules/engineering-rules.md`.
+4. **Step 3 — Adversarial Self-Review & AC Evidence Verify Gate *(AI)***:
+   - Runs project checks (`typecheck`, `lint`, `test`).
+   - Runs 3 Adversarial Lenses (`rules/adversarial-review-rules.md`) scoped to PR diff: **100x Faster (Bottleneck)**, **Delete Half (Minimalism)**, and **Bug → Property Test & Implicit Invariants**.
+   - Verifies **100% AC Evidence** (`rules/ac-evidence-rules.md`): test/API logs for BE; **annotated screenshots highlighting each `[AC-x]`** for FE (assisted by `scripts/annotate-evidence.py`).
+5. **🛑 Checkpoint 2 — Human Evidence & Ship Approval *(Human)***: AI presents diff summary, passing verification logs, AC Evidence table (with FE screenshots), commit message, and drafted reviewer replies. Developer approves before any `git push` or GitHub reply.
+6. **Step 4 — Commit, Push, PR Evidence Update & Reply *(AI)***: Commits clean files, pushes, updates PR description with AC Evidence table, and replies to every review thread.
+7. **Step 5 — Automated Usage Logging *(CLI Script)***: Calls `scripts/log-run.sh` to append a structured run entry (timestamp, mode, duration, pass/fail status, error note).
+
+---
+
+## Human-in-the-Loop Checkpoints & Error Handling
+
+| Checkpoint / Event | Owner | Why It Stops / What Happens |
+| :--- | :--- | :--- |
+| **Checkpoint 1** (After Step 1) | Developer / PR Author | Prevents blind fixes on false-positive bot reviews, prevents coding against missing/ambiguous AC, and isolates merge conflicts before edits. |
+| **Checkpoint 2** (After Step 3) | Developer / PR Author | Verifies passing tests, 3 Adversarial Lenses report, and mandatory AC Evidence (including annotated FE screenshots) before pushing or replying externally. |
+| **Workflow Error / Gate Failure** | Immediate Alert (`stderr` + structured fail log + optional Slack webhook) | Whenever `gh`, `git`, `typecheck`, `lint`, `test`, or `security-check.sh` fails, the workflow **halts immediately**, outputs the exact failing step + command + error log, logs `STATUS=FAIL` via `scripts/log-run.sh`, and optionally notifies a Slack webhook (`WORKFLOW_ERROR_WEBHOOK_URL`) if configured. |
+
+---
+
+## Knowledge Base & Rule Architecture
+
+| File | Loaded At | Purpose |
+| :--- | :--- | :--- |
+| [`rules/engineering-rules.md`](rules/engineering-rules.md) | Step 1, 2, 4 | Scoped diffs, Fix vs Refute discipline, git/worktree safety, commit & reply standards, zero-secret hygiene. |
+| [`rules/adversarial-review-rules.md`](rules/adversarial-review-rules.md) | Step 3 (and `--deep-audit`) | Three adversarial lenses: Performance (`100x faster`), Minimalism (`Delete half`), and Correctness (`Property tests, implicit invariants & counterexamples`). |
+| [`rules/ac-evidence-rules.md`](rules/ac-evidence-rules.md) | Step 1, 3, 4 | Hard gate requiring 1-to-1 AC Evidence on every PR and annotated screenshots (`[AC-x]`) on every Frontend PR. |
+| [`rules/CHANGELOG.md`](rules/CHANGELOG.md) | All versions | Versioned history of rule updates, bug-driven rule additions, and retired/refined rules. |
+
+---
+
+## Data Security & Compliance
+
+- **No secrets in prompts or git:** Never paste API keys, access tokens, or `.env` values into AI chats or commits. All tools read credentials strictly from local environment variables or OS keyring (`gh auth`).
+- **Pre-push security scan:** Run `./scripts/security-check.sh` before pushing to verify zero leaked tokens/keys or unintended internal references.
+- **Separation of public template vs internal logs:** Keep company ticket/PR URLs and internal evidence logs inside company-controlled tools (GitHub org / Drive / Wiki) — never commit proprietary code or customer data to a public template repository.
