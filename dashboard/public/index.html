@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>AI PR Delivery — Local Control Console</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <div>
+        <h1>AI PR Delivery Console</h1>
+        <p class="subtitle">Local-only · Realtime Env · SSE Logs · Visual Evidence</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <label class="inline-select">
+        <span>Active Profile</span>
+        <select id="header-profile-select" aria-label="Active project profile"></select>
+      </label>
+      <div class="health-pills" aria-live="polite">
+        <span id="pill-fe" class="pill pill-muted">FE: —</span>
+        <span id="pill-be" class="pill pill-muted">BE: —</span>
+      </div>
+      <button type="button" id="btn-ping-health" class="btn btn-secondary">Ping FE/BE</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="tablist" role="tablist" aria-label="Console sections">
+      <button type="button" role="tab" id="tab-runner" aria-selected="true" data-panel="panel-runner">Live Runner &amp; Logs</button>
+      <button type="button" role="tab" id="tab-env" aria-selected="false" data-panel="panel-env">Realtime Env &amp; Profiles</button>
+      <button type="button" role="tab" id="tab-evidence" aria-selected="false" data-panel="panel-evidence">Visual Evidence Output</button>
+      <button type="button" role="tab" id="tab-logs" aria-selected="false" data-panel="panel-logs">Usage Logs &amp; Metrics</button>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- PANEL 1: LIVE RUNNER & PROGRESS -->
+    <section id="panel-runner" role="tabpanel" aria-labelledby="tab-runner">
+      <div class="panel-inner grid-runner">
+        <div class="card">
+          <h2>Trigger Workflow Actions</h2>
+          <p class="muted">Actions hot-read the active profile from <code>~/.pr-delivery-config.json</code> — no code edits required.</p>
+
+          <div class="action-group">
+            <h3>1. PR Intake &amp; Gate Check (GraphQL)</h3>
+            <div class="row-inputs">
+              <input id="run-repo" type="text" placeholder="owner/repo (uses active profile repo if blank)" />
+              <input id="run-pr" type="number" min="1" placeholder="PR #" class="w-sm" />
+              <label class="check-inline"><input id="run-strict" type="checkbox" checked /> Strict</label>
+              <button type="button" id="btn-run-intake" class="btn btn-primary">Run Intake</button>
+            </div>
+          </div>
+
+          <div class="action-group">
+            <h3>2. Visual Verify Recording (Cursor + Subtitles + Origin Proof)</h3>
+            <div class="row-actions">
+              <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Visual Verify</button>
+              <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Local Demo</button>
+              <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed Chrome</label>
+            </div>
+          </div>
+
+          <div class="action-group">
+            <h3>3. Security Hygiene &amp; Automated Tests</h3>
+            <div class="row-actions">
+              <button type="button" id="btn-run-sec" class="btn btn-secondary">Security Scan (Dir)</button>
+              <button type="button" id="btn-run-sec-staged" class="btn btn-secondary">Security Scan (--staged)</button>
+              <button type="button" id="btn-run-tests" class="btn btn-secondary">Run All Tests</button>
+            </div>
+          </div>
+
+          <div class="jobs-list-wrap">
+            <h3>Recent Jobs</h3>
+            <ul id="jobs-list" class="jobs-list"></ul>
+          </div>
+        </div>
+
+        <div class="card terminal-card">
+          <div class="terminal-head">
+            <div>
+              <h2 id="active-job-title">Live Progress &amp; Streamed Logs</h2>
+              <p id="active-job-meta" class="muted">Select or start a job to stream real-time output via SSE.</p>
+            </div>
+            <div class="row-actions">
+              <button type="button" id="btn-open-job-evidence" class="btn btn-secondary" hidden>Open Evidence</button>
+              <button type="button" id="btn-stop-job" class="btn btn-danger" disabled>Stop Job</button>
+            </div>
+          </div>
+
+          <div class="progress-wrap" aria-label="Job progress">
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <span id="progress-label" class="progress-label">Idle · 0%</span>
+          </div>
+
+          <pre id="terminal-output" class="terminal-output" tabindex="0" aria-live="off">Ready.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANEL 2: REALTIME ENV & PROFILES -->
+    <section id="panel-env" role="tabpanel" aria-labelledby="tab-env" hidden>
+      <div class="panel-inner">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Realtime Environment &amp; Project Profiles</h2>
+              <p class="muted">Saved locally outside Git (<code id="config-path-label">~/.pr-delivery-config.json</code>, mode <code>0600</code>). Updates take effect immediately.</p>
+            </div>
+            <div class="row-actions">
+              <button type="button" id="btn-new-profile" class="btn btn-secondary">+ New Profile</button>
+              <button type="button" id="btn-delete-profile" class="btn btn-danger">Delete Profile</button>
+              <button type="button" id="btn-save-config" class="btn btn-primary">Save Settings Realtime</button>
+            </div>
+          </div>
+
+          <form id="env-form" class="form-grid" novalidate>
+            <label>
+              <span>Profile Name</span>
+              <input id="f-name" type="text" required />
+            </label>
+            <label>
+              <span>Default GitHub Repo (owner/repo)</span>
+              <input id="f-repo" type="text" placeholder="org/frontend-repo" />
+            </label>
+            <label>
+              <span>Verification Environment Mode</span>
+              <select id="f-envMode">
+                <option value="deployed">deployed — Direct live domain</option>
+                <option value="fe-local-be-dev">fe-local-be-dev — FE local port -&gt; Deployed Dev BE</option>
+                <option value="fullstack-local">fullstack-local — BOTH FE local + BE local ports</option>
+              </select>
+            </label>
+            <label>
+              <span>Auth Storage State Path (*.auth.json, optional)</span>
+              <input id="f-storageState" type="text" placeholder="/tmp/dev.auth.json" />
+            </label>
+
+            <label>
+              <span>Frontend Target URL (Domain or http://localhost:PORT)</span>
+              <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
+            </label>
+            <label>
+              <span>Backend Target URL (Dev API or http://localhost:PORT)</span>
+              <input id="f-beUrl" type="url" placeholder="https://dev-api.example.com" />
+            </label>
+
+            <label>
+              <span>Frontend Health URL (optional override)</span>
+              <input id="f-feHealthUrl" type="url" placeholder="http://localhost:5173" />
+            </label>
+            <label>
+              <span>Backend Health URL (optional override)</span>
+              <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/actuator/health" />
+            </label>
+
+            <label>
+              <span>Frontend Start Command (optional auto-spawn)</span>
+              <input id="f-feCmd" type="text" placeholder="npm run dev -- --port 5173" />
+            </label>
+            <label>
+              <span>Frontend Working Directory</span>
+              <input id="f-feCwd" type="text" placeholder="/path/to/frontend" />
+            </label>
+
+            <label>
+              <span>Backend Start Command (optional auto-spawn)</span>
+              <input id="f-beCmd" type="text" placeholder="./gradlew bootRun" />
+            </label>
+            <label>
+              <span>Backend Working Directory</span>
+              <input id="f-beCwd" type="text" placeholder="/path/to/backend" />
+            </label>
+
+            <label class="span-2">
+              <span>Visual Verify Script Path (.mjs)</span>
+              <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
+            </label>
+
+            <hr class="span-2 divider" />
+
+            <label>
+              <span>Evidence Output Root Directory</span>
+              <input id="f-evidenceRoot" type="text" />
+            </label>
+            <label>
+              <span>Usage Log File Path</span>
+              <input id="f-usageLogFile" type="text" />
+            </label>
+            <label class="span-2">
+              <span>Slack Error Alert Webhook URL (optional, local-only)</span>
+              <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/..." />
+            </label>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANEL 3: VISUAL EVIDENCE OUTPUT -->
+    <section id="panel-evidence" role="tabpanel" aria-labelledby="tab-evidence" hidden>
+      <div class="panel-inner">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Visual Evidence Viewer (Video · Annotated Screenshots · Network Proof)</h2>
+              <p class="muted">Root: <code id="evidence-root-label">—</code></p>
+            </div>
+            <div class="row-actions">
+              <select id="evidence-run-select" aria-label="Select evidence run"></select>
+              <button type="button" id="btn-refresh-evidence" class="btn btn-secondary">Refresh</button>
+              <button type="button" id="btn-copy-table" class="btn btn-primary">Copy evidence-table.md</button>
+            </div>
+          </div>
+
+          <div id="evidence-empty" class="empty-state">
+            No visual evidence runs found yet. Run <strong>Visual Verify</strong> or <strong>Full-Stack Local Demo</strong> in the Live Runner tab!
+          </div>
+
+          <div id="evidence-content" hidden>
+            <div id="env-proof-banner" class="proof-banner"></div>
+
+            <div class="evidence-grid">
+              <div class="video-box">
+                <h3>Recorded E2E Demo Video</h3>
+                <video id="evidence-video" controls preload="metadata"></video>
+              </div>
+              <div>
+                <h3>Annotated AC Screenshots (Click to Zoom)</h3>
+                <div id="screenshot-gallery" class="screenshot-gallery"></div>
+              </div>
+            </div>
+
+            <div class="mt-lg">
+              <h3 id="network-table-caption">Verified Live API Calls (network-proof.json)</h3>
+              <div tabindex="0" role="region" aria-labelledby="network-table-caption" class="table-wrapper">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Method</th>
+                      <th>Backend Origin</th>
+                      <th>Path (Sanitized)</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="network-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="mt-lg">
+              <h3>Generated PR Evidence Markdown</h3>
+              <pre id="evidence-md-preview" class="code-box"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PANEL 4: USAGE LOGS & METRICS -->
+    <section id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+      <div class="panel-inner">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Total Runs</span>
+            <strong id="kpi-runs" class="kpi-val">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Pass Rate</span>
+            <strong id="kpi-pass" class="kpi-val">0%</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Time Saved</span>
+            <strong id="kpi-saved" class="kpi-val">0 min</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Avg Automation</span>
+            <strong id="kpi-auto" class="kpi-val">0%</strong>
+          </div>
+        </div>
+
+        <div class="card mt-lg">
+          <div class="section-head">
+            <div>
+              <h2 id="usage-table-caption">Usage Log History</h2>
+              <p class="muted">Source: <code id="usage-log-path">—</code></p>
+            </div>
+            <div class="row-actions">
+              <input id="log-filter" type="search" placeholder="Filter by PR, status, note..." aria-label="Filter usage logs" />
+              <button type="button" id="btn-refresh-logs" class="btn btn-secondary">Refresh</button>
+            </div>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="usage-table-caption" class="table-wrapper">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Timestamp</th>
+                  <th>Task / PR</th>
+                  <th>Type</th>
+                  <th>Mode</th>
+                  <th>Baseline</th>
+                  <th>Actual</th>
+                  <th>Auto</th>
+                  <th>Status</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody id="usage-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Native <dialog> modal lightbox (no manual role="dialog" / aria-modal per Modern Web Guidance) -->
+  <dialog id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-head">
+      <h1 id="lightbox-title">Screenshot Preview</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn btn-secondary" autofocus>Close (Esc)</button>
+      </form>
+    </div>
+    <img id="lightbox-img" alt="Annotated AC screenshot preview" />
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

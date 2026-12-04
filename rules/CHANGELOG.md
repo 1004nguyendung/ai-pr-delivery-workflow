@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.6.0` — 2026-12-05 (Zero-Dependency Local Control Console Web UI)
+- **Added `dashboard/` (`server.mjs`, `config_store.mjs`, `runner.mjs`, `public/{index.html,styles.css,app.js}`):**
+  - Localhost-only (`127.0.0.1:4310`) developer console with hot-reloadable multi-project environment profiles saved outside Git (`~/.pr-delivery-config.json`, `0600` permissions) and live FE/BE HTTP health checks.
+  - Real-time SSE job runner with progress tracking, live streaming console logs, and process stop controls for PR Intake, Visual Verify, Security Scan, and Test Suite.
+  - Visual Evidence Viewer supporting HTTP Range video playback, native `<dialog>` screenshot lightbox, `network-proof.json` API table, and 1-click copy for `evidence-table.md`.
+  - Usage Logs & Metrics dashboard with KPI cards and searchable table backed by `~/.pr-delivery-usage-log.md`.
+- **Added `tests/test_dashboard.mjs`:** 5 unit, path-traversal security, and live HTTP/SSE integration tests (total suite now **35 passing tests**).
+
 ### `v1.5.0` — 2026-12-05 (Real-Environment Full-Stack Orchestrator, Auth Sessions & API Origin Proof)
 - **Trigger:** Self-reviewing `v1.4.0` identified a critical real-world gap: visual verification lacked strict enforcement of live target domains, local FE/BE port orchestration for parallel full-stack work, auth session persistence, and runtime verification that FE actually talks to the intended Backend origin.
 - **Added `visual-verify/src/env_orchestrator.mjs`:**

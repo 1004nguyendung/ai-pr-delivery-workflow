@@ -8,7 +8,7 @@ Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, 
 
 ## Packaging & Reusability
 
-- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`, `visual-verify/src/cli.mjs`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
+- **Packaging formats:** `Web app (local)` (`dashboard/server.mjs` — zero-dependency Local Control Console at `http://127.0.0.1:4310`) + `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`, `visual-verify/src/cli.mjs`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
 - **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
 
 ---
@@ -71,12 +71,23 @@ node visual-verify/src/cli.mjs run /tmp/verify.mjs \
 node visual-verify/src/cli.mjs demo --out-dir /tmp/pr-delivery-visual-demo
 ```
 
-### Automated Test Suite (25 Unit + Property-Based Invariant Tests)
+### Local Control Console (Web UI — Realtime Env, Live SSE Logs, Progress & Evidence Viewer)
+Launch the zero-dependency local developer console (binds strictly to `127.0.0.1:4310`):
+```bash
+node dashboard/server.mjs
+# Open http://127.0.0.1:4310
+```
+- **Realtime Env & Project Profiles:** Manage multiple project profiles (`deployed` / `fe-local-be-dev` / `fullstack-local`), FE/BE ports, start commands, auth `storageState`, and Slack error webhooks in `~/.pr-delivery-config.json` (mode `0600`, outside Git) with live **Ping FE/BE** health pills — no code edits needed.
+- **Live Runner & SSE Progress:** Trigger PR Intake, Visual Verify, Security Scan, or Full Test Suite with real-time progress bars, streaming logs, and Stop controls.
+- **Visual Evidence Output Viewer:** Play recorded E2E demo videos, inspect auto-boxed `[AC-x]` screenshots in a native modal lightbox, verify `network-proof.json` API calls, and copy `evidence-table.md` in one click.
+- **Usage Logs & Metrics:** Real-time KPI summary cards and searchable table backed by `~/.pr-delivery-usage-log.md`.
+
+### Automated Test Suite (35 Unit + Property-Based + HTTP/SSE Integration Tests)
 ```bash
 python3 -m unittest discover -s tests -v
-node --test tests/test_visual_verify.mjs
+node --test tests/test_visual_verify.mjs tests/test_dashboard.mjs
 ```
-Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, safe `install.sh` backup behavior, OpenSpec scenario scaffolding, SRT timestamp invariants, and visual evidence table escaping.
+Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, safe `install.sh` backup behavior, OpenSpec scenario scaffolding, real-environment topology & origin guards, and Local Control Console HTTP/SSE endpoints + path-traversal protection.
 
 ---
 
