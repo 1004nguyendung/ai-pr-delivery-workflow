@@ -1,6 +1,6 @@
 # Engineering & PR Delivery Rules
 
-- **Version:** `v1.0.0`
+- **Version:** `v1.1.0`
 - **Loaded At:** Step 1 (Intake & Triage), Step 2 (Implement / Fix), Step 4 (Commit, Push & Reply)
 
 ---
@@ -8,6 +8,7 @@
 ## R1. Strict Audit Before Any Edit (No Blind Coding)
 - Never edit files, commit, or reply to PR comments before completing **Step 1 (Intake & Triage)** and receiving human approval at **Checkpoint 1**.
 - Always verify every review comment against the **actual codebase and git diff** before deciding whether it is valid.
+- **Inline Thread Completeness (R1.1):** Never rely solely on `gh pr view` top-level comments. Always fetch inline review comments via `gh api repos/<owner>/<repo>/pulls/<number>/comments` (or run `scripts/pr-intake-check.sh`) and ignore threads that are already resolved or already answered with a verified fix commit.
 
 ## R2. Fix vs Refute Discipline (Stop Endless Bot Review Loops)
 - Classify every unresolved review comment (bot or human) into exactly one bucket:
@@ -19,6 +20,7 @@
 ## R3. Scoped Diffs & Conflict Isolation
 - Touch only files required by the approved AC checklist and approved `FIX` items. Do not reformat unrelated files or introduce unrequested refactors.
 - If the PR branch has merge conflicts with the base branch, isolate conflict resolution first (sync base branch / worktree) and verify tests before stacking new fixes.
+- **PR State Guard (R3.1):** Check `state` (`OPEN` vs `MERGED` / `CLOSED`) before evaluating `mergeable`. Already-merged PRs report `mergeable: UNKNOWN` from GitHub API and must not false-trigger the conflict branch during post-merge audits.
 - Leave zero untracked scratch files or accidental debug logs in `git status`.
 
 ## R4. Complete PR Finish Loop (Commit + Describe + Reply)

@@ -12,6 +12,15 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.1.0` — 2026-12-04 (Refined After Live PR Audit Verification #1 & #2)
+- **Trigger:** Live audit-only verification runs against real Backend & Frontend PRs exposed two gaps in `v1.0.0`:
+  1. `gh pr view` alone missed inline bot review threads (`pulls/<n>/comments`) and outdated/replied threads.
+  2. Already-merged PRs returned `mergeable: UNKNOWN` from GitHub API, risking a false-positive Conflict Branch trigger during post-merge audits.
+- **Updated `rules/engineering-rules.md` (`v1.0.0 → v1.1.0`):**
+  - Added **R1.1 (Inline Thread Completeness):** Mandatory fetch of inline review comments + skip already-resolved/answered threads.
+  - Added **R3.1 (PR State Guard):** Evaluate `state` before `mergeable`.
+- **Added `scripts/pr-intake-check.sh` & updated `skills/pr-delivery/SKILL.md`:** Automated Step 1 CLI intake helper checking state, conflicts, inline review count, FE file detection, AC presence, and screenshot presence in one command.
+
 ### `v1.0.0` — 2026-12-04 (Initial Packaged Baseline)
 - **Author:** Dũng Nguyễn (`1004nguyendung`)
 - **Added `rules/engineering-rules.md` (R1–R5):**

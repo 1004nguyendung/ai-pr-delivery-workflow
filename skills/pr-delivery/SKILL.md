@@ -24,7 +24,8 @@ Read the applicable rule files before executing each step.
 ## Execution Protocol (5 Steps + 2 Mandatory Checkpoints)
 
 ### Step 1 — Intake, AC Extraction & Review Triage *(Read-Only)*
-1. Fetch PR/branch context using `gh` (`gh pr view`, `gh pr diff`, `gh pr checks`, unresolved review comments) and git status/conflict check against base branch.
+1. Fetch PR/branch context by running `scripts/pr-intake-check.sh <owner/repo> <pr_number>` (or `gh pr view` + `gh api repos/<owner>/<repo>/pulls/<number>/comments` for inline review threads) plus `gh pr diff` and `gh pr checks`.
+   - Always respect **R3.1 (PR State Guard)**: check `state` (`OPEN` vs `MERGED`) before triggering Conflict Branch 2.
 2. Extract Acceptance Criteria (`AC-1..AC-N`).
    - **Exception Branch 1:** If AC is missing or ambiguous, draft proposed testable ACs and halt for confirmation.
 3. Check for merge conflicts.
