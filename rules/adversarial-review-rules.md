@@ -1,6 +1,6 @@
 # Adversarial Self-Review Rules (3 Engineering Lenses)
 
-- **Version:** `v1.0.0`
+- **Version:** `v1.1.0`
 - **Loaded At:** Step 3 (Self-Review & Verify Gate) — and on-demand via `--deep-audit`
 
 > **Purpose:** Prevent "it compiles so ship it" complacency by forcing the AI to attack its own code from three extreme engineering angles before Checkpoint 2.
@@ -41,6 +41,7 @@ Mandatory for **every bug fix PR** and **every PR touching business logic, permi
    - Empty / null / undefined / whitespace / boundary values (`0`, `-1`, `max`, `max+1`)
    - Duplicate entries, out-of-order updates, concurrent edits / race conditions, stale state
    - Invalid enum values, mismatched BE/FE status codes, partial failures
+   - **Cross-stack & No-op Sync Guard:** Verify BE↔FE enum/badge/limit mappings stay 100% aligned, and verify no-op field edits do not enqueue unnecessary external/third-party sync jobs.
 3. **Lock With Tests:**
    - Every bug fixed **must** gain a regression test or property-based test that **fails before the fix and passes after**.
    - If a counterexample breaks an invariant → **halt Checkpoint 2 (Branch 3)**, fix the root cause, and encode the counterexample as a permanent test case.

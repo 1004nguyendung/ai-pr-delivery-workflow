@@ -12,6 +12,17 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.2.0` — 2026-12-04 (Refined After Large FE PR & BE Bot-Review Audits #1–#3)
+- **Trigger:**
+  1. Auditing two 25+ file FE PRs (`has_image: false` vs `has_image: true`) showed that requiring one separate screenshot per AC creates unnecessary noise on multi-AC pages, while pure hook/type FE PRs need a clean non-visual exemption to prevent false-positive blocks.
+  2. Auditing real BE inline bot review feedback highlighted recurring invariant bugs around no-op third-party sync triggers and BE↔FE enum/limit mismatches.
+- **Updated `rules/ac-evidence-rules.md` (`v1.0.0 → v1.2.0`):**
+  - Added **E2.1 (Composite Multi-AC Screenshots)** supporting multiple numbered `[AC-x]` callout boxes per screen via `scripts/annotate-evidence.py`.
+  - Added **E2.2 (Non-Visual FE Exemption)** requiring explicit `Visual Impact: None` + unit/property test evidence.
+  - Linked automated pre-check via `scripts/pr-intake-check.sh`.
+- **Updated `rules/adversarial-review-rules.md` (`v1.0.0 → v1.1.0`):**
+  - Tightened **Lens 3 (Invariants)** with an explicit *Cross-Stack Enum & No-op Sync Guard*.
+
 ### `v1.1.0` — 2026-12-04 (Refined After Live PR Audit Verification #1 & #2)
 - **Trigger:** Live audit-only verification runs against real Backend & Frontend PRs exposed two gaps in `v1.0.0`:
   1. `gh pr view` alone missed inline bot review threads (`pulls/<n>/comments`) and outdated/replied threads.

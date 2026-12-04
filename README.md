@@ -8,7 +8,7 @@ Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, 
 
 ## Packaging & Reusability
 
-- **Packaging formats:** `CLI` (`install.sh`, `scripts/log-run.sh`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
+- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh`, `scripts/log-run.sh`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
 - **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
 
 ---
