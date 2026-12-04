@@ -1,11 +1,21 @@
 /**
- * Realtime Job Runner with progress phases, buffered logs, and SSE pub/sub.
+ * Deterministic Milestone-Based Job Runner with SSE streaming.
+ * Uses real [PHASE] / [ENV OK] / [CAPTURE] / exit milestones — ZERO fake log-count percentages.
  */
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
+
+const ACTION_MILESTONES = {
+  "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
+  "security-scan": ["Scan Patterns & Files", "Verify Clean"],
+  "run-tests": ["Execute Unified Test Suite", "Verify All Pass"],
+  "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
+  "visual-verify-run": ["Check Target Environment", "Record Browser & Capture ACs", "Audit Network Origin"],
+};
 
 export class JobRunner {
   constructor({ repoRoot }) {
@@ -34,8 +44,10 @@ export class JobRunner {
       label: j.label,
       profileId: j.profileId,
       status: j.status,
-      progress: j.progress,
       phase: j.phase,
+      milestones: j.milestones,
+      completedSteps: j.completedSteps,
+      totalSteps: j.milestones.length,
       exitCode: j.exitCode,
       startedAt: j.startedAt,
       finishedAt: j.finishedAt,
@@ -55,41 +67,42 @@ export class JobRunner {
     return () => this.emitter.off(key, listener);
   }
 
+  _updateMilestoneFromLine(job, line) {
+    if (line.startsWith("[PHASE]")) {
+      job.phase = line.replace("[PHASE]", "").trim();
+      if (line.includes("Launching Playwright")) {
+        job.completedSteps = Math.max(job.completedSteps, 1);
+      } else if (line.includes("Finalizing artifacts")) {
+        job.completedSteps = Math.max(job.completedSteps, 2);
+      }
+    } else if (line.includes("[ENV OK]")) {
+      job.completedSteps = Math.max(job.completedSteps, 1);
+      job.phase = "Target environment verified";
+    } else if (line.startsWith("[CAPTURE]")) {
+      job.phase = `Captured ${line.replace("[CAPTURE]", "").trim()}`;
+    } else if (line.includes("[PASS]")) {
+      job.completedSteps = job.milestones.length;
+      job.phase = "Passed";
+    }
+  }
+
   _appendLog(job, stream, line) {
-    const entry = {
-      ts: new Date().toISOString().slice(11, 19),
-      stream,
-      line,
-    };
+    const entry = { ts: new Date().toISOString().slice(11, 19), stream, line };
     job.logs.push(entry);
-    if (job.logs.length > 2000) {
-      job.logs.shift();
-    }
-
-    // Heuristic progress milestones from tool output
-    if (line.includes("[ENV OK]")) {
-      job.progress = Math.max(job.progress, 35);
-      job.phase = "Environment ready";
-    } else if (line.includes("Running") || line.includes("=== ")) {
-      job.progress = Math.max(job.progress, 25);
-    } else if (line.includes("Visual verification completed") || line.includes("[PASS]")) {
-      job.progress = Math.max(job.progress, 90);
-      job.phase = "Verification complete";
-    } else if (job.progress < 80) {
-      job.progress = Math.min(80, job.progress + 3);
-    }
-
-    this._emit(job.id, "log", { entry, progress: job.progress, phase: job.phase });
+    if (job.logs.length > 2000) job.logs.shift();
+    this._updateMilestoneFromLine(job, line);
+    this._emit(job.id, "log", {
+      entry,
+      phase: job.phase,
+      completedSteps: job.completedSteps,
+      totalSteps: job.milestones.length,
+    });
   }
 
   buildCommand(action, params, config, profile) {
-    const env = {
-      ...process.env,
-      WORKFLOW_LOG_FILE: config.usageLogFile,
-    };
-    if (config.webhookUrl) {
-      env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
-    }
+    const cli = path.join(this.repoRoot, "bin", "pr-delivery.mjs");
+    const env = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
+    if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
 
     if (action === "pr-intake") {
       const repo = String(params.repo || profile.repo || "").trim();
@@ -97,25 +110,19 @@ export class JobRunner {
       if (!repo || !/^\d+$/.test(prNumber)) {
         throw new Error("PR Intake requires valid repo ('owner/repo') and numeric PR number.");
       }
-      const args = [path.join(this.repoRoot, "scripts", "pr_intake.py"), repo, prNumber];
+      const args = [cli, "intake", repo, prNumber];
       if (params.strict) args.push("--strict");
-      return {
-        cmd: "python3",
-        args,
-        cwd: this.repoRoot,
-        env,
-        label: `PR Intake ${repo}#${prNumber}`,
-        evidenceRunId: null,
-      };
+      return { cmd: "node", args, cwd: this.repoRoot, env, label: `PR Intake ${repo}#${prNumber}`, evidenceRunId: null };
     }
 
     if (action === "security-scan") {
-      const targetDir = String(params.targetDir || profile.feCwd || this.repoRoot).trim();
-      const args = [path.join(this.repoRoot, "scripts", "security-check.sh")];
+      const candidate = String(params.targetDir || profile.feCwd || "").trim();
+      const targetDir = candidate && fs.existsSync(candidate) ? candidate : this.repoRoot;
+      const args = [cli, "security"];
       if (params.staged) args.push("--staged");
       args.push(targetDir);
       return {
-        cmd: "bash",
+        cmd: "node",
         args,
         cwd: this.repoRoot,
         env,
@@ -126,14 +133,11 @@ export class JobRunner {
 
     if (action === "run-tests") {
       return {
-        cmd: "bash",
-        args: [
-          "-lc",
-          "python3 -m unittest discover -s tests -v && node --test tests/test_visual_verify.mjs tests/test_dashboard.mjs",
-        ],
+        cmd: "node",
+        args: ["--test", path.join(this.repoRoot, "tests", "all.test.mjs")],
         cwd: this.repoRoot,
         env,
-        label: "Full Automated Test Suite",
+        label: "Unified Automated Test Suite",
         evidenceRunId: null,
       };
     }
@@ -143,15 +147,10 @@ export class JobRunner {
       const outDir = path.join(config.evidenceRoot, runId);
       return {
         cmd: "node",
-        args: [
-          path.join(this.repoRoot, "visual-verify", "src", "cli.mjs"),
-          "demo",
-          "--out-dir",
-          outDir,
-        ],
+        args: [path.join(this.repoRoot, "examples", "demo-sandbox.mjs"), "--out-dir", outDir],
         cwd: this.repoRoot,
         env,
-        label: "Visual Verify Full-Stack Local Demo",
+        label: "Full-Stack Local Demo Verification",
         evidenceRunId: runId,
       };
     }
@@ -159,19 +158,11 @@ export class JobRunner {
     if (action === "visual-verify-run") {
       const script = String(params.verifyScript || profile.verifyScript || "").trim();
       if (!script) {
-        throw new Error("Visual Verify Run requires a verify script path in profile settings or params.");
+        throw new Error("Visual Verify requires a verify script path in profile settings.");
       }
       const runId = `${profile.id}-${Date.now()}`;
       const outDir = path.join(config.evidenceRoot, runId);
-      const args = [
-        path.join(this.repoRoot, "visual-verify", "src", "cli.mjs"),
-        "run",
-        script,
-        "--env-mode",
-        profile.envMode,
-        "--out-dir",
-        outDir,
-      ];
+      const args = [cli, "verify", script, "--env-mode", profile.envMode, "--out-dir", outDir];
       if (profile.feUrl) args.push("--fe-url", profile.feUrl);
       if (profile.beUrl) args.push("--be-url", profile.beUrl);
       if (profile.feHealthUrl) args.push("--fe-health-url", profile.feHealthUrl);
@@ -199,14 +190,16 @@ export class JobRunner {
     const spec = this.buildCommand(action, params || {}, config, profile);
     const id = crypto.randomBytes(6).toString("hex");
     const startedAtMs = Date.now();
+    const milestones = ACTION_MILESTONES[action] || ["Run", "Complete"];
     const job = {
       id,
       action,
       label: spec.label,
       profileId: profile.id,
       status: "running",
-      progress: 10,
-      phase: "Starting",
+      phase: milestones[0],
+      milestones,
+      completedSteps: 0,
       exitCode: null,
       startedAt: new Date(startedAtMs).toISOString(),
       startedAtMs,
@@ -219,30 +212,21 @@ export class JobRunner {
     this.jobs.set(id, job);
 
     this._appendLog(job, "meta", `$ ${spec.cmd} ${spec.args.join(" ")}`);
-    const child = spawn(spec.cmd, spec.args, {
-      cwd: spec.cwd,
-      env: spec.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ["ignore", "pipe", "pipe"] });
     job.child = child;
 
-    const wireStream = (streamObj, name) => {
+    const wire = (s, name) => {
       let buf = "";
-      streamObj.on("data", (chunk) => {
-        buf += chunk.toString("utf-8");
+      s.on("data", (c) => {
+        buf += c.toString("utf-8");
         const parts = buf.split(/\r?\n/);
         buf = parts.pop() || "";
-        for (const line of parts) {
-          this._appendLog(job, name, line);
-        }
+        for (const line of parts) this._appendLog(job, name, line);
       });
-      streamObj.on("end", () => {
-        if (buf.trim()) this._appendLog(job, name, buf);
-      });
+      s.on("end", () => { if (buf.trim()) this._appendLog(job, name, buf); });
     };
-
-    wireStream(child.stdout, "stdout");
-    wireStream(child.stderr, "stderr");
+    wire(child.stdout, "stdout");
+    wire(child.stderr, "stderr");
 
     child.on("close", (code, signal) => {
       job.finishedAtMs = Date.now();
@@ -252,11 +236,10 @@ export class JobRunner {
         job.phase = "Stopped by user";
       } else if (code === 0) {
         job.status = "passed";
-        job.progress = 100;
+        job.completedSteps = job.milestones.length;
         job.phase = "Completed";
       } else {
         job.status = "failed";
-        job.progress = 100;
         job.phase = signal ? `Terminated (${signal})` : `Failed (exit ${code})`;
       }
       job.child = null;
@@ -266,7 +249,6 @@ export class JobRunner {
     child.on("error", (err) => {
       this._appendLog(job, "stderr", `[ALERT] Spawn error: ${err.message}`);
       job.status = "failed";
-      job.progress = 100;
       job.phase = "Spawn error";
       job.finishedAtMs = Date.now();
       job.finishedAt = new Date(job.finishedAtMs).toISOString();

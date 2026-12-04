@@ -24,7 +24,7 @@ When a repository uses **OpenSpec** (`openspec/changes/<change-id>/`):
 ---
 
 ## O3. Visual Recording & Screenshot Quality Standard (Hard Requirements)
-Every Frontend / user-facing verification recording generated via `visual-verify/src/cli.mjs` **must** satisfy all four readability standards:
+Every Frontend / user-facing verification recording generated via `node bin/pr-delivery.mjs verify` **must** satisfy all four readability standards:
 1. **Visible Smooth Mouse Cursor & Click Ripple:** Never teleport clicks invisibly. Always use `driver.click()` / `driver.moveTo()` so viewers watch the SVG cursor move smoothly and trigger a click ripple on the target control.
 2. **Visible Data Entry:** Never use silent instant `fill()` alone when demonstrating user input. Use `driver.type()` (`pressSequentially` with visible typing delay) so viewers clearly read every entered value.
 3. **Clear Step Subtitles:** Every action and assertion must call `driver.step()` / `driver.click()` / `driver.type()` with a concise description displayed in the bottom subtitle bar (`[AC-x · Step N] <clear action>`) and exported to `subtitles.srt`.

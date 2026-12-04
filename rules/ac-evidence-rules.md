@@ -18,12 +18,12 @@
 ### 1. Frontend (FE) Pull Requests — Annotated Screenshot Mandatory
 - Every UI/UX bug fix or feature AC **must** include **visual screenshot evidence**.
 - Every screenshot **must be clearly annotated / boxed** (`[AC-1]`, `[AC-2]`, ...) pointing to the exact UI element, badge, validation message, modal, or state implemented/fixed.
-  - Use `scripts/annotate-evidence.py` to draw clean numbered callout boxes directly on captured screenshots (or annotate via browser/capture tool).
-  - **Composite Multi-AC Screenshots (E2.1):** For large FE PRs touching multiple ACs on the same screen, one high-clarity screenshot with multiple numbered callouts (`--box "AC-1:..." --box "AC-2:..."`) is preferred over redundant full-page captures.
+  - Use `node bin/pr-delivery.mjs verify` (Playwright live DOM `boundingBox()` capture) to generate pixel-accurate boxed `[AC-x]` screenshots and video directly against the real environment.
+  - **Composite Multi-AC Screenshots (E2.1):** For large FE PRs touching multiple ACs on the same screen, concise high-clarity captures highlighting the exact target components are preferred over redundant full-page captures.
   - For bug fixes or UI redesigns, include **Before vs After** screenshots whenever practical.
 - If a responsive or error/empty state is part of an AC, include a screenshot proving that state as well.
 - **Non-Visual FE Exemption (E2.2):** Pure non-visual FE PRs (custom hooks, TypeScript types, API clients, formatters with zero rendered UI change) may substitute unit/property test outputs instead of screenshots **only if** the PR description explicitly declares `Visual Impact: None`.
-- **Automated Pre-check:** Run `scripts/pr-intake-check.sh <owner/repo> <pr_number>` to verify AC section and image/screenshot presence automatically.
+- **Automated Pre-check:** Run `node bin/pr-delivery.mjs intake <owner/repo> <pr_number> --strict` to verify AC section and image/screenshot presence automatically.
 
 ### 2. Backend (BE) / API / Script Pull Requests — Execution Output Mandatory
 - Every AC **must** map to concrete execution evidence:

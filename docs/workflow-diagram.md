@@ -42,7 +42,7 @@ flowchart TD
 
     S4["Step 4 [AI]: Commit, Push, Update PR AC Table<br/>& Post Fix/Refute Replies on GitHub"] --> S5
 
-    S5["Step 5 [CLI Script]: Append Structured Usage Log<br/>(scripts/log-run.sh)"] --> Done([Done])
+    S5["Step 5 [CLI]: Append Structured Usage Log<br/>(node bin/pr-delivery.mjs log)"] --> Done([Done])
 ```
 
 ## AI vs Human Responsibility Split

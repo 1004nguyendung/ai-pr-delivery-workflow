@@ -1,0 +1,146 @@
+/**
+ * Safe Structured Usage Logger, Summary Aggregator & Failure Alert Emitter (A3 / Layer 1).
+ * Pure Node.js ESM.
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const USAGE_HEADER =
+  "# PR Delivery Workflow — Local Usage Log\n\n" +
+  "| Timestamp | Task / PR Ref | Type | Mode | Baseline (min) | Actual (min) | Auto Steps | Status | Notes |\n" +
+  "| :--- | :--- | :-: | :--- | :-: | :-: | :-: | :-: | :--- |\n";
+
+const VALID_TYPES = new Set(["FE", "BE", "FULLSTACK", "DOCS", "INFRA"]);
+const VALID_STATUSES = new Set(["PASS", "FAIL"]);
+
+export function defaultUsageLogPath() {
+  return process.env.WORKFLOW_LOG_FILE || path.join(os.homedir(), ".pr-delivery-usage-log.md");
+}
+
+export function sanitizeCell(value) {
+  return String(value ?? "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim();
+}
+
+export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAuto, status }) {
+  if (!task || !String(task).trim()) {
+    throw new Error("--task must be a non-empty string.");
+  }
+  if (!VALID_TYPES.has(String(type || "").toUpperCase())) {
+    throw new Error(`--type must be one of ${[...VALID_TYPES].join(", ")}, got '${type}'.`);
+  }
+  if (Number.isNaN(durationMin) || Number.isNaN(baselineMin) || durationMin < 0 || baselineMin < 0) {
+    throw new Error("--duration-min and --baseline-min must be numbers >= 0.");
+  }
+  if (!Number.isInteger(stepsAuto) || stepsAuto < 0 || stepsAuto > 10) {
+    throw new Error(`--steps-auto must be an integer between 0 and 10, got '${stepsAuto}'.`);
+  }
+  if (!VALID_STATUSES.has(String(status || "").toUpperCase())) {
+    throw new Error(`--status must be PASS or FAIL, got '${status}'.`);
+  }
+}
+
+export function formatLogRow({ timestamp, task, type, mode, baselineMin, durationMin, stepsAuto, status, note }) {
+  const fmtNum = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+  const cols = [
+    sanitizeCell(timestamp),
+    sanitizeCell(task),
+    String(type).toUpperCase(),
+    sanitizeCell(mode),
+    fmtNum(baselineMin),
+    fmtNum(durationMin),
+    `${stepsAuto}/10`,
+    String(status).toUpperCase(),
+    sanitizeCell(note),
+  ];
+  return `| ${cols.join(" | ")} |\n`;
+}
+
+export function splitMarkdownRow(line) {
+  let inner = String(line || "").trim();
+  if (inner.startsWith("|")) inner = inner.slice(1);
+  if (inner.endsWith("|")) inner = inner.slice(0, -1);
+  return inner.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
+}
+
+export function parseUsageLog(content) {
+  const rows = [];
+  for (const line of String(content || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) continue;
+    const cols = splitMarkdownRow(trimmed);
+    if (cols.length !== 9) continue;
+    if (cols[0] === "Timestamp" || cols[0].startsWith(":---") || cols[0].startsWith("---")) continue;
+    rows.push({
+      timestamp: cols[0],
+      task: cols[1],
+      type: cols[2],
+      mode: cols[3],
+      baselineMin: Number(cols[4]) || 0,
+      actualMin: Number(cols[5]) || 0,
+      autoSteps: cols[6],
+      status: cols[7],
+      notes: cols[8],
+    });
+  }
+
+  const totalRuns = rows.length;
+  const passRuns = rows.filter((r) => r.status.toUpperCase() === "PASS").length;
+  const totalBaseline = rows.reduce((s, r) => s + r.baselineMin, 0);
+  const totalActual = rows.reduce((s, r) => s + r.actualMin, 0);
+  const totalAuto = rows.reduce((s, r) => s + (parseInt(r.autoSteps.split("/")[0], 10) || 0), 0);
+  const timeSaved = totalBaseline - totalActual;
+
+  return {
+    rows,
+    summary: {
+      totalRuns,
+      passRuns,
+      failRuns: totalRuns - passRuns,
+      passRatePct: totalRuns ? Math.round((passRuns / totalRuns) * 1000) / 10 : 0,
+      avgBaselineMin: totalRuns ? Math.round((totalBaseline / totalRuns) * 10) / 10 : 0,
+      avgActualMin: totalRuns ? Math.round((totalActual / totalRuns) * 10) / 10 : 0,
+      totalTimeSavedMin: Math.round(timeSaved * 10) / 10,
+      timeSavedPct: totalBaseline > 0 ? Math.round((timeSaved / totalBaseline) * 1000) / 10 : 0,
+      avgAutomationPct: totalRuns ? Math.round((totalAuto / (totalRuns * 10)) * 1000) / 10 : 0,
+    },
+  };
+}
+
+export async function appendUsageLog(entry, logFile = defaultUsageLogPath()) {
+  validateLogEntry(entry);
+  const now = new Date();
+  const timestamp =
+    entry.timestamp ||
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+  fs.mkdirSync(path.dirname(path.resolve(logFile)), { recursive: true });
+  if (!fs.existsSync(logFile)) {
+    fs.writeFileSync(logFile, USAGE_HEADER, "utf-8");
+  }
+  const row = formatLogRow({ ...entry, timestamp });
+  fs.appendFileSync(logFile, row, "utf-8");
+
+  if (String(entry.status).toUpperCase() !== "PASS") {
+    console.error(`[ALERT] Workflow run FAILED for ${entry.task} (${entry.mode}): ${entry.note}`);
+    const webhook = (process.env.WORKFLOW_ERROR_WEBHOOK_URL || "").trim();
+    if (webhook) {
+      try {
+        await fetch(webhook, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: `[PR-Delivery Workflow ALERT] Task \`${entry.task}\` FAILED (${entry.mode}): ${entry.note}`,
+          }),
+        });
+      } catch (err) {
+        console.error(`[WARN] Failed to deliver webhook alert: ${err.message}`);
+      }
+    }
+  }
+  return { timestamp, logFile, row };
+}

@@ -2,139 +2,105 @@
 
 [![CI](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml)
 
-A reusable **CLI Skill + Prompt Template + Rule System** for end-to-end Pull Request triage, implementation, adversarial self-review, AC-mapped evidence generation, and reviewer reply automation.
-
-Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, and **GitHub CLI (`gh`)** across Frontend and Backend repositories.
+**Bộ công cụ & quy trình chuẩn hóa vòng đời Pull Request bằng AI** — gồm **AI Skill**, **Unified CLI (Node.js thuần)** và **Local Web Console** giúp developer rút ngắn thời gian xử lý PR, giảm vòng lặp sửa bot review và **tự động sinh bằng chứng kiểm thử (Video quay màn hình có con trỏ chuột + phụ đề + Ảnh khoanh vùng từng AC)** trên môi trường thật trước khi gửi review.
 
 ---
 
-## Packaging & Reusability
+## 1. Giải quyết bài toán gì cho Team & PM?
 
-- **Packaging formats:** `Web app (local)` (`dashboard/server.mjs` — zero-dependency Local Control Console at `http://127.0.0.1:4310`) + `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`, `visual-verify/src/cli.mjs`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
-- **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
+| Vấn đề thực tế trước đây | Giải pháp trong workflow này | Hiệu quả thực tế |
+| :--- | :--- | :--- |
+| Mất 7–10 vòng sửa đi sửa lại theo comment bot/reviewer | **Triage tự động (`FIX` vs `REFUTE`) + 3 bộ kính soi lỗi trước khi push** (Hiệu năng · Tối giản code · Bất biến & Property Test) | Cắt vòng lặp sửa lỗi xuống còn 1–2 vòng |
+| Reviewer / PM / QA mở PR Frontend không thấy bằng chứng giao diện | **Cổng khóa cứng AC Evidence:** tự động quay video có **con trỏ chuột, nhập liệu rõ, phụ đề từng bước** + **ảnh tự khoanh vùng `[AC-x]`** | PM & QA kiểm chứng bằng mắt trong 30 giây |
+| Test nhầm môi trường (FE local gọi lộn sang BE dev khi sửa song song BE) | **3 chế độ môi trường thật bắt buộc** (`deployed` · `fe-local-be-dev` · `fullstack-local`) + kiểm chứng `network-proof.json` | Chặn tuyệt đối lỗi gọi sai server & cấm dùng HTML giả |
+| Muốn đổi port, URL, xem log phải mở code sửa lệnh tay | **Local Web Console** (`http://127.0.0.1:4310`): đổi cấu hình môi trường realtime, xem tiến độ theo milestone, xem video/ảnh & KPI log | Không cần mở code, người mới clone chạy được sau 3 bước |
 
 ---
 
-## Quick Start (3 Steps to Re-run)
+## 2. Hình ảnh thực tế
 
-### Step 1: Clone the repository
+### Giao diện Local Control Console — Chạy tác vụ, theo dõi Milestone & Live Log
+![Local Control Console — Live Runner & Milestone Stepper](docs/assets/console-runner.png)
+
+### Giao diện xem Bằng chứng trực quan — Video Demo, Ảnh khoanh vùng AC & Network Proof
+![Visual Evidence Output Viewer](docs/assets/console-evidence.png)
+
+### Mẫu ảnh Bằng chứng tự động khoanh vùng `[AC-1]` (kèm con trỏ chuột & phụ đề)
+![Auto DOM-Boxed AC Evidence Screenshot](docs/assets/visual-verify-ac.png)
+
+### Cài đặt Môi trường & Project Profiles Realtime (lưu ngoài Git, quyền `0600`)
+![Realtime Environment & Project Profiles](docs/assets/console-env.png)
+
+---
+
+## 3. Sơ đồ quy trình 5 bước & 2 điểm dừng duyệt (Human-in-the-Loop)
+
+```mermaid
+flowchart LR
+    S1["1. Intake & Triage<br/>(AI + GraphQL)<br/>Tách AC & FIX/REFUTE"] --> CP1{"🛑 Checkpoint 1<br/>Dev duyệt Plan"}
+    CP1 --> S2["2. Implement / Fix<br/>(AI · Scoped Diff)"]
+    S2 --> S3["3. Verify Gate<br/>(3 Lenses + Video/Ảnh AC<br/>+ Security Scan)"]
+    S3 --> CP2{"🛑 Checkpoint 2<br/>Dev duyệt Evidence"}
+    CP2 --> S4["4. Commit, Push<br/>& Reply Threads"]
+    S4 --> S5["5. Auto Usage Log<br/>& KPI Metrics"]
+```
+
+Chi tiết 4 nhánh xử lý ngoại lệ (thiếu AC, merge conflict, test/security fail, thiếu ảnh FE) xem tại [`docs/workflow-diagram.md`](docs/workflow-diagram.md) và danh mục tự động hóa **9/10 đầu việc lặp (90%)** tại [`docs/automation-catalog.md`](docs/automation-catalog.md).
+
+---
+
+## 4. Cài đặt & Chạy lại trong 3 bước (1 stack duy nhất: Node.js 20+)
+
 ```bash
+# Bước 1: Clone repo và cài dependency duy nhất (playwright-core)
 git clone https://github.com/1004nguyendung/ai-pr-delivery-workflow.git
 cd ai-pr-delivery-workflow
+npm install && npm run setup:video
+
+# Bước 2: Cài AI Skill vào Antigravity CLI / Claude Code (tự backup nếu đã có folder cũ)
+./install.sh && ./install.sh --check
+
+# Bước 3: Mở giao diện Local Control Console (không cần gõ cờ CLI dài)
+npm run console
+# -> Mở trình duyệt tại http://127.0.0.1:4310
 ```
 
-### Step 2: Install & verify the CLI skill locally
-```bash
-chmod +x install.sh scripts/*.sh scripts/*.py
-./install.sh
-./install.sh --check
-```
-This safely links `skills/pr-delivery` into `~/.gemini/config/skills/pr-delivery` (Antigravity CLI) and `~/.claude/skills/pr-delivery` (Claude Code) — backing up any existing non-symlink directory instead of deleting it. Use `./install.sh --uninstall` to remove symlinks cleanly.
+---
 
-### Step 3: Run on any PR or Ticket
-Run the Step 1 GraphQL PR intake & hard-gate evaluator directly from CLI (supports `--json` and `--strict`):
-```bash
-./scripts/pr-intake-check.sh <owner>/<repo> <pr_number> --strict
-```
-Or open your target git repository in your AI CLI and invoke the skill:
+## 5. Bảng lệnh CLI thống nhất (`bin/pr-delivery.mjs`)
+
+| Mục đích | Lệnh chạy |
+| :--- | :--- |
+| Mở Web Console (đổi env realtime, xem log/video/ảnh) | `npm run console` *(hoặc `node bin/pr-delivery.mjs console`)* |
+| Audit 1 PR GitHub (GraphQL threads, CI, conflict, AC, ảnh FE) | `node bin/pr-delivery.mjs intake <owner/repo> <pr_number> --strict` |
+| Lưu phiên đăng nhập 1 lần cho domain có login | `node bin/pr-delivery.mjs auth-save --url https://<domain>/login --out /tmp/dev.auth.json` |
+| Sinh khung kịch bản verify từ OpenSpec `spec.md` | `node bin/pr-delivery.mjs scaffold <spec.md> --out /tmp/verify.mjs` |
+| Chạy quay video + chụp ảnh AC trên môi trường thật | `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <mode> ...` |
+| Quét lộ secret / token / `.env` (trước khi commit/push) | `node bin/pr-delivery.mjs security --staged .` |
+| Xem tổng hợp KPI thời gian tiết kiệm & tỷ lệ pass | `node bin/pr-delivery.mjs log --summary` |
+| Chạy thử self-test full-stack local (2 HTTP server thật) | `npm run demo` |
+| Chạy toàn bộ bộ kiểm thử tự động | `npm test` |
+
+### 3 chế độ môi trường thật bắt buộc cho Visual Verify (`--env-mode`)
+1. **`deployed`**: Truy cập trực tiếp domain thật (`--url https://<domain>`).
+2. **`fe-local-be-dev`**: Khi Backend đã deploy trên server Dev, chỉ sửa Frontend → chạy FE local đúng port trỏ API về BE Dev (`--fe-url http://localhost:5173 --be-url https://<dev-api>`).
+3. **`fullstack-local`**: Khi Task / Epic / Bug sửa **song song cả FE và BE** → bắt buộc chạy **cả BE local và FE local đúng port** (`--fe-url http://localhost:5173 --be-url http://localhost:8080`); hệ thống **chặn ngay** nếu phát hiện FE gọi nhầm sang server Dev từ xa.
+
+---
+
+## 6. Kiến trúc gọn sạch & Bảo mật
+
 ```text
-Use skill pr-delivery to audit and process PR https://github.com/<org>/<repo>/pull/<number>
-```
-Or run in read-only audit mode first (stops at Checkpoint 1 without modifying files):
-```text
-Use skill pr-delivery in audit-only mode for PR https://github.com/<org>/<repo>/pull/<number>
-```
-
-### OpenSpec & Real-Environment Playwright Visual Verification (Cursor + Subtitles + Auto-Boxed AC Screenshots + Origin Proof)
-Visual evidence **must** run against the real domain or real running local servers (never mock HTML). Three strict `--env-mode` topologies are enforced by `visual-verify/src/env_orchestrator.mjs`:
-
-1. **`deployed`** — Direct access to a live domain (`--url https://<domain>`).
-2. **`fe-local-be-dev`** — Backend is already deployed on Dev server; run Frontend locally on its port pointing to Dev BE (`--fe-url http://localhost:5173 --be-url https://<dev-api>`).
-3. **`fullstack-local`** — Task/Epic/Bug touches **both FE and BE in parallel**; **both** local Backend and local Frontend must be healthy on their ports (`--fe-url http://localhost:5173 --be-url http://localhost:8080`), and `network-proof.json` hard-fails if FE accidentally calls a remote Dev server.
-
-```bash
-cd visual-verify && npm install && npm run setup && cd ..
-
-# (Once per auth-gated domain) Save real browser login session locally (gitignored *.auth.json):
-node visual-verify/src/cli.mjs auth-save --url https://dev.example.com/login --out /tmp/dev.auth.json
-
-# 1. Scaffold a visual verify script directly from an OpenSpec delta spec:
-node visual-verify/src/cli.mjs scaffold visual-verify/examples/sample-change.spec.md --out /tmp/verify.mjs
-
-# 2. Run against a REAL environment (choose deployed | fe-local-be-dev | fullstack-local):
-node visual-verify/src/cli.mjs run /tmp/verify.mjs \
-  --env-mode fullstack-local \
-  --fe-url http://localhost:5173 --fe-cmd "npm run dev -- --port 5173" --fe-cwd /path/to/fe \
-  --be-url http://localhost:8080 --be-cmd "./gradlew bootRun" --be-cwd /path/to/be \
-  --storage-state /tmp/dev.auth.json \
-  --out-dir ./evidence/my-pr
-
-# 3. Self-test fullstack-local pipeline (spins up real local HTTP FE + real local HTTP BE on live localhost ports):
-node visual-verify/src/cli.mjs demo --out-dir /tmp/pr-delivery-visual-demo
+ai-pr-delivery-workflow/
+├── bin/pr-delivery.mjs         # 1 điểm vào CLI duy nhất
+├── src/                        # 100% Node.js ESM (pr-intake, security-scan, usage-log,
+│   └── console/                #   env-orchestrator, openspec-parser, visual-driver, Web Console)
+├── skills/pr-delivery/SKILL.md # AI Agent Skill gắn vào Antigravity / Claude Code
+├── rules/                      # 4 file luật kỹ thuật + CHANGELOG.md có lịch sử version
+├── prompts/                    # 5 mẫu prompt chuẩn theo từng bước
+├── docs/                       # Sơ đồ Mermaid, Automation Catalog & ảnh chụp thực tế
+├── examples/                   # OpenSpec mẫu & demo sandbox tách biệt hoàn toàn khỏi CLI
+└── tests/all.test.mjs          # Bộ kiểm thử thống nhất chạy qua GitHub Actions CI
 ```
 
-### Local Control Console (Web UI — Realtime Env, Live SSE Logs, Progress & Evidence Viewer)
-Launch the zero-dependency local developer console (binds strictly to `127.0.0.1:4310`):
-```bash
-node dashboard/server.mjs
-# Open http://127.0.0.1:4310
-```
-- **Realtime Env & Project Profiles:** Manage multiple project profiles (`deployed` / `fe-local-be-dev` / `fullstack-local`), FE/BE ports, start commands, auth `storageState`, and Slack error webhooks in `~/.pr-delivery-config.json` (mode `0600`, outside Git) with live **Ping FE/BE** health pills — no code edits needed.
-- **Live Runner & SSE Progress:** Trigger PR Intake, Visual Verify, Security Scan, or Full Test Suite with real-time progress bars, streaming logs, and Stop controls.
-- **Visual Evidence Output Viewer:** Play recorded E2E demo videos, inspect auto-boxed `[AC-x]` screenshots in a native modal lightbox, verify `network-proof.json` API calls, and copy `evidence-table.md` in one click.
-- **Usage Logs & Metrics:** Real-time KPI summary cards and searchable table backed by `~/.pr-delivery-usage-log.md`.
-
-### Automated Test Suite (36 Unit + Property-Based + HTTP/SSE + CSRF Security Tests)
-```bash
-python3 -m unittest discover -s tests -v
-node --test tests/test_visual_verify.mjs tests/test_dashboard.mjs
-```
-Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, safe `install.sh` backup behavior, OpenSpec scenario scaffolding, real-environment topology & origin guards, and Local Control Console HTTP/SSE endpoints + path-traversal protection.
-
----
-
-## End-to-End Workflow (5 Steps + 2 Human Checkpoints)
-
-See full Mermaid diagram and exception branches in [`docs/workflow-diagram.md`](docs/workflow-diagram.md).
-
-1. **Step 1 — Intake, AC Extraction & Triage *(AI)***: Fetches PR diff, CI status, merge conflicts, and all bot/human review comments via `gh`; extracts `AC-1..AC-N`; classifies comments into `FIX` vs `REFUTE` vs `NEEDS_CLARIFICATION`.
-2. **🛑 Checkpoint 1 — Human Plan & Triage Approval *(Human)***: AI **must stop before editing any file**. Developer confirms which comments to fix vs refute, and confirms AC checklist.
-3. **Step 2 — Scoped Implementation / Fix *(AI)***: Applies approved changes cleanly (in an isolated branch/worktree when appropriate), strictly following `rules/engineering-rules.md`.
-4. **Step 3 — Adversarial Self-Review & AC Evidence Verify Gate *(AI)***:
-   - Runs project checks (`typecheck`, `lint`, `test`).
-   - Runs 3 Adversarial Lenses (`rules/adversarial-review-rules.md`) scoped to PR diff: **100x Faster (Bottleneck)**, **Delete Half (Minimalism)**, and **Bug → Property Test & Implicit Invariants**.
-   - Verifies **100% AC Evidence** (`rules/ac-evidence-rules.md`): test/API logs for BE; **annotated screenshots highlighting each `[AC-x]`** for FE (assisted by `scripts/annotate-evidence.py`).
-5. **🛑 Checkpoint 2 — Human Evidence & Ship Approval *(Human)***: AI presents diff summary, passing verification logs, AC Evidence table (with FE screenshots), commit message, and drafted reviewer replies. Developer approves before any `git push` or GitHub reply.
-6. **Step 4 — Commit, Push, PR Evidence Update & Reply *(AI)***: Commits clean files, pushes, updates PR description with AC Evidence table, and replies to every review thread.
-7. **Step 5 — Automated Usage Logging *(CLI Script)***: Calls `scripts/log-run.sh` to append a structured run entry (timestamp, mode, duration, pass/fail status, error note).
-
----
-
-## Human-in-the-Loop Checkpoints & Error Handling
-
-| Checkpoint / Event | Owner | Why It Stops / What Happens |
-| :--- | :--- | :--- |
-| **Checkpoint 1** (After Step 1) | Developer / PR Author | Prevents blind fixes on false-positive bot reviews, prevents coding against missing/ambiguous AC, and isolates merge conflicts before edits. |
-| **Checkpoint 2** (After Step 3) | Developer / PR Author | Verifies passing tests, 3 Adversarial Lenses report, and mandatory AC Evidence (including annotated FE screenshots) before pushing or replying externally. |
-| **Workflow Error / Gate Failure** | Immediate Alert (`stderr` + structured fail log + optional Slack webhook) | Whenever `gh`, `git`, `typecheck`, `lint`, `test`, or `security-check.sh` fails, the workflow **halts immediately**, outputs the exact failing step + command + error log, logs `STATUS=FAIL` via `scripts/log-run.sh`, and optionally notifies a Slack webhook (`WORKFLOW_ERROR_WEBHOOK_URL`) if configured. |
-
----
-
-## Knowledge Base & Rule Architecture
-
-| File | Loaded At | Purpose |
-| :--- | :--- | :--- |
-| [`rules/engineering-rules.md`](rules/engineering-rules.md) | Step 1, 2, 4 | Scoped diffs, Fix vs Refute discipline, git/worktree safety, commit & reply standards, zero-secret hygiene. |
-| [`rules/adversarial-review-rules.md`](rules/adversarial-review-rules.md) | Step 3 (and `--deep-audit`) | Three adversarial lenses: Performance (`100x faster`), Minimalism (`Delete half`), and Correctness (`Property tests, implicit invariants & counterexamples`). |
-| [`rules/ac-evidence-rules.md`](rules/ac-evidence-rules.md) | Step 1, 3, 4 | Hard gate requiring 1-to-1 AC Evidence on every PR and annotated screenshots (`[AC-x]`) on every Frontend PR. |
-| [`rules/openspec-verify-rules.md`](rules/openspec-verify-rules.md) | Step 1, 3 | OpenSpec (`GIVEN/WHEN/THEN`) integration, 3-tier Epic/Task/Bug verification matrix, and recorded visual proof standards (cursor + typing + subtitles + DOM-boxed screenshots). |
-| [`rules/CHANGELOG.md`](rules/CHANGELOG.md) | All versions | Versioned history of rule updates, bug-driven rule additions, and retired/refined rules. |
-
----
-
-## Data Security & Compliance
-
-- **No secrets in prompts or git:** Never paste API keys, access tokens, or `.env` values into AI chats or commits. All tools read credentials strictly from local environment variables or OS keyring (`gh auth`).
-- **Pre-push security scan:** Run `./scripts/security-check.sh` (full repo) or `./scripts/security-check.sh --staged` (pre-commit staged diff) to verify zero leaked tokens/keys/JWTs or forbidden `.env`/`.pem`/`.key` files.
-- **Usage summary metrics:** Run `./scripts/log-run.sh --summary` to aggregate total runs, pass rate, time saved, and automation rate from your local usage log.
-- **Separation of public template vs internal logs:** Keep company ticket/PR URLs and internal evidence logs inside company-controlled tools (GitHub org / Drive / Wiki) — never commit proprietary code or customer data to a public template repository.
+* **Bảo mật mặc định:** Không lưu secret hay config cá nhân vào Git (`~/.pr-delivery-config.json` quyền `0600`, `*.auth.json` bị gitignore); Web Console chỉ bind `127.0.0.1` và tích hợp **Host / Origin / Sec-Fetch-Site guard** chặn cross-site CSRF & DNS rebinding; `network-proof.json` tự loại bỏ toàn bộ query token.

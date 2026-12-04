@@ -9,6 +9,7 @@ evidence/
 *.auth.json
 *.local.md
 *.png
+!docs/assets/*.png
 *.jpg
 *.mp4
 *.webm

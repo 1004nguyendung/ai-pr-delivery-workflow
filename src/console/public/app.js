@@ -16,9 +16,7 @@ function showToast(message, isError = false) {
   el.style.color = isError ? "#fda4af" : "#bae6fd";
   el.hidden = false;
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => {
-    el.hidden = true;
-  }, 4200);
+  showToast._t = setTimeout(() => { el.hidden = true; }, 4200);
 }
 
 async function api(url, opts = {}) {
@@ -27,13 +25,11 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
-  }
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-// --- Accessible Tabs ---
+// Accessible Tabs
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const panels = [...document.querySelectorAll('[role="tabpanel"]')];
 
@@ -43,9 +39,7 @@ function selectTab(targetTab) {
     t.setAttribute("aria-selected", String(selected));
     t.tabIndex = selected ? 0 : -1;
   }
-  for (const p of panels) {
-    p.hidden = p.id !== targetTab.dataset.panel;
-  }
+  for (const p of panels) p.hidden = p.id !== targetTab.dataset.panel;
   if (targetTab.dataset.panel === "panel-evidence") loadEvidence();
   if (targetTab.dataset.panel === "panel-logs") loadUsageLogs();
 }
@@ -66,29 +60,22 @@ for (const tab of tabs) {
   });
 }
 
-// --- Native <dialog> light-dismiss fallback when closedby="any" unsupported (Safari) ---
+// Safari light-dismiss fallback for <dialog closedby="any">
 const lightbox = $("lightbox-dialog");
 if (!("closedBy" in HTMLDialogElement.prototype)) {
-  const isOutside = (e) => {
+  const outside = (e) => {
     const r = lightbox.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
-  let pressedOutside = false;
-  lightbox.addEventListener("pointerdown", (e) => {
-    pressedOutside = isOutside(e);
-  });
-  lightbox.addEventListener("pointerup", (e) => {
-    if (pressedOutside && isOutside(e)) lightbox.close();
-  });
+  let downOutside = false;
+  lightbox.addEventListener("pointerdown", (e) => { downOutside = outside(e); });
+  lightbox.addEventListener("pointerup", (e) => { if (downOutside && outside(e)) lightbox.close(); });
 }
 
-// --- Config & Realtime Env ---
+// Config & Realtime Env
 function getActiveProfile() {
   if (!state.config) return null;
-  return (
-    state.config.profiles.find((p) => p.id === state.config.activeProfileId) ||
-    state.config.profiles[0]
-  );
+  return state.config.profiles.find((p) => p.id === state.config.activeProfileId) || state.config.profiles[0];
 }
 
 function renderProfileDropdown() {
@@ -122,9 +109,7 @@ function populateEnvForm() {
   $("f-evidenceRoot").value = state.config.evidenceRoot;
   $("f-usageLogFile").value = state.config.usageLogFile;
   $("f-webhookUrl").value = state.config.webhookUrl;
-  if (!$("run-repo").value && p.repo) {
-    $("run-repo").value = p.repo;
-  }
+  if (!$("run-repo").value && p.repo) $("run-repo").value = p.repo;
 }
 
 function collectFormIntoConfig() {
@@ -155,15 +140,12 @@ async function loadConfig() {
   populateEnvForm();
 }
 
-async function persistConfig(toastMsg = "Saved realtime config!") {
-  const data = await api("/api/config", {
-    method: "PUT",
-    body: JSON.stringify(state.config),
-  });
+async function persistConfig(msg = "Saved realtime config!") {
+  const data = await api("/api/config", { method: "PUT", body: JSON.stringify(state.config) });
   state.config = data.config;
   renderProfileDropdown();
   populateEnvForm();
-  showToast(toastMsg);
+  showToast(msg);
 }
 
 $("header-profile-select").addEventListener("change", async (e) => {
@@ -185,37 +167,24 @@ $("btn-new-profile").addEventListener("click", async () => {
   const idx = state.config.profiles.length + 1;
   const id = `project-${idx}`;
   state.config.profiles.push({
-    id,
-    name: `Project ${idx}`,
-    repo: "",
-    envMode: "fullstack-local",
-    feUrl: "http://localhost:5173",
-    beUrl: "http://localhost:8080",
-    feHealthUrl: "",
-    beHealthUrl: "",
-    feCmd: "",
-    feCwd: "",
-    beCmd: "",
-    beCwd: "",
-    verifyScript: "",
-    storageState: "",
+    id, name: `Project ${idx}`, repo: "", envMode: "fullstack-local",
+    feUrl: "http://localhost:5173", beUrl: "http://localhost:8080",
+    feHealthUrl: "", beHealthUrl: "", feCmd: "", feCwd: "", beCmd: "", beCwd: "",
+    verifyScript: "", storageState: "",
   });
   state.config.activeProfileId = id;
   await persistConfig("Created new project profile!");
 });
 
 $("btn-delete-profile").addEventListener("click", async () => {
-  if (state.config.profiles.length <= 1) {
-    showToast("At least one profile must remain.", true);
-    return;
-  }
+  if (state.config.profiles.length <= 1) return showToast("At least one profile must remain.", true);
   const active = getActiveProfile();
   state.config.profiles = state.config.profiles.filter((p) => p.id !== active.id);
   state.config.activeProfileId = state.config.profiles[0].id;
   await persistConfig(`Deleted profile '${active.name}'`);
 });
 
-// --- Health Check ---
+// Health Check
 function setPill(el, label, res) {
   el.className = "pill " + (res.ok ? "pill-ok" : "pill-fail");
   el.textContent = res.ok ? `${label}: UP (${res.status})` : `${label}: DOWN`;
@@ -234,10 +203,32 @@ async function pingHealth() {
     showToast(`Health check failed: ${err.message}`, true);
   }
 }
-
 $("btn-ping-health").addEventListener("click", pingHealth);
 
-// --- Live Job Runner & SSE ---
+// Deterministic Milestone Stepper & SSE
+function renderMilestones(job) {
+  const ol = $("milestone-stepper");
+  ol.innerHTML = "";
+  const list = job.milestones || [];
+  list.forEach((label, idx) => {
+    const li = document.createElement("li");
+    li.className = "ms-item";
+    if (job.status === "passed" || idx < job.completedSteps) {
+      li.classList.add("ms-done");
+      li.textContent = `✓ ${idx + 1}. ${label}`;
+    } else if (idx === job.completedSteps && job.status === "running") {
+      li.classList.add("ms-active");
+      li.textContent = `● ${idx + 1}. ${label}`;
+    } else if (idx === job.completedSteps && (job.status === "failed" || job.status === "stopped")) {
+      li.classList.add("ms-fail");
+      li.textContent = `✗ ${idx + 1}. ${label}`;
+    } else {
+      li.textContent = `${idx + 1}. ${label}`;
+    }
+    ol.appendChild(li);
+  });
+}
+
 function renderJobsList() {
   const ul = $("jobs-list");
   ul.innerHTML = "";
@@ -256,13 +247,7 @@ function renderJobsList() {
     const title = document.createElement("span");
     title.textContent = job.label;
     const badge = document.createElement("span");
-    const cls =
-      job.status === "passed"
-        ? "pill-ok"
-        : job.status === "running"
-        ? "pill-run"
-        : "pill-fail";
-    badge.className = `pill ${cls}`;
+    badge.className = "pill " + (job.status === "passed" ? "pill-ok" : job.status === "running" ? "pill-run" : "pill-fail");
     badge.textContent = job.status.toUpperCase();
     btn.append(title, badge);
     btn.addEventListener("click", () => attachToJob(job.id));
@@ -273,10 +258,9 @@ function renderJobsList() {
 
 function updateActiveJobHeader(job) {
   $("active-job-title").textContent = job.label;
-  $("active-job-meta").textContent = `Job ${job.id} · ${job.status.toUpperCase()} · ${job.phase}`;
-  $("progress-fill").style.width = `${job.progress}%`;
-  $("progress-label").textContent = `${job.phase} · ${job.progress}%`;
+  $("active-job-meta").textContent = `Job ${job.id} · ${job.status.toUpperCase()} · ${job.phase} (${job.completedSteps}/${job.totalSteps} milestones)`;
   $("btn-stop-job").disabled = job.status !== "running";
+  renderMilestones(job);
   const evBtn = $("btn-open-job-evidence");
   evBtn.hidden = !(job.evidenceRunId && job.status === "passed");
   evBtn.dataset.runId = job.evidenceRunId || "";
@@ -284,8 +268,7 @@ function updateActiveJobHeader(job) {
 
 function appendLogLine(entry) {
   const pre = $("terminal-output");
-  const prefix = entry.stream === "stderr" ? "[ERR] " : "";
-  pre.textContent += `[${entry.ts}] ${prefix}${entry.line}\n`;
+  pre.textContent += `[${entry.ts}] ${entry.stream === "stderr" ? "[ERR] " : ""}${entry.line}\n`;
   pre.scrollTop = pre.scrollHeight;
 }
 
@@ -296,35 +279,35 @@ function attachToJob(jobId) {
     state.eventSource.close();
     state.eventSource = null;
   }
-
+  let currentJob = null;
   const es = new EventSource(`/api/jobs/${jobId}/stream`);
   state.eventSource = es;
 
   es.addEventListener("snapshot", (e) => {
-    const job = JSON.parse(e.data);
-    updateActiveJobHeader(job);
-    const pre = $("terminal-output");
-    pre.textContent = "";
-    for (const entry of job.logs) {
-      appendLogLine(entry);
-    }
+    currentJob = JSON.parse(e.data);
+    updateActiveJobHeader(currentJob);
+    $("terminal-output").textContent = "";
+    for (const entry of currentJob.logs) appendLogLine(entry);
   });
 
   es.addEventListener("log", (e) => {
-    const { entry, progress, phase } = JSON.parse(e.data);
+    const { entry, phase, completedSteps } = JSON.parse(e.data);
     appendLogLine(entry);
-    $("progress-fill").style.width = `${progress}%`;
-    $("progress-label").textContent = `${phase} · ${progress}%`;
+    if (currentJob) {
+      currentJob.phase = phase;
+      currentJob.completedSteps = completedSteps;
+      updateActiveJobHeader(currentJob);
+    }
   });
 
   es.addEventListener("done", async (e) => {
-    const job = JSON.parse(e.data);
-    updateActiveJobHeader(job);
+    currentJob = JSON.parse(e.data);
+    updateActiveJobHeader(currentJob);
     es.close();
     state.eventSource = null;
     await refreshJobs();
-    if (job.evidenceRunId && job.status === "passed") {
-      showToast("Visual verification passed! Click 'Open Evidence' to inspect video & screenshots.");
+    if (currentJob.evidenceRunId && currentJob.status === "passed") {
+      showToast("Verification passed! Click 'Open Evidence' to inspect video & screenshots.");
     }
   });
 }
@@ -339,11 +322,7 @@ async function triggerAction(action, params = {}) {
   try {
     const data = await api("/api/jobs/run", {
       method: "POST",
-      body: JSON.stringify({
-        action,
-        profileId: state.config.activeProfileId,
-        params,
-      }),
+      body: JSON.stringify({ action, profileId: state.config.activeProfileId, params }),
     });
     await refreshJobs();
     attachToJob(data.job.id);
@@ -352,75 +331,42 @@ async function triggerAction(action, params = {}) {
   }
 }
 
-$("btn-run-intake").addEventListener("click", () => {
-  triggerAction("pr-intake", {
-    repo: $("run-repo").value.trim(),
-    prNumber: $("run-pr").value.trim(),
-    strict: $("run-strict").checked,
-  });
-});
-
-$("btn-run-verify").addEventListener("click", () => {
-  triggerAction("visual-verify-run", { headed: $("run-headed").checked });
-});
-
-$("btn-run-demo").addEventListener("click", () => {
-  triggerAction("visual-verify-demo", {});
-});
-
-$("btn-run-sec").addEventListener("click", () => {
-  triggerAction("security-scan", { staged: false });
-});
-
-$("btn-run-sec-staged").addEventListener("click", () => {
-  triggerAction("security-scan", { staged: true });
-});
-
-$("btn-run-tests").addEventListener("click", () => {
-  triggerAction("run-tests", {});
-});
-
+$("btn-run-intake").addEventListener("click", () => triggerAction("pr-intake", { repo: $("run-repo").value.trim(), prNumber: $("run-pr").value.trim(), strict: $("run-strict").checked }));
+$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked }));
+$("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
+$("btn-run-sec").addEventListener("click", () => triggerAction("security-scan", { staged: false }));
+$("btn-run-sec-staged").addEventListener("click", () => triggerAction("security-scan", { staged: true }));
+$("btn-run-tests").addEventListener("click", () => triggerAction("run-tests", {}));
 $("btn-stop-job").addEventListener("click", async () => {
   if (!state.activeJobId) return;
-  try {
-    await api(`/api/jobs/${state.activeJobId}/stop`, { method: "POST" });
-    showToast("Stop signal sent.");
-  } catch (err) {
-    showToast(err.message, true);
-  }
+  try { await api(`/api/jobs/${state.activeJobId}/stop`, { method: "POST" }); showToast("Stop signal sent."); }
+  catch (err) { showToast(err.message, true); }
 });
-
 $("btn-open-job-evidence").addEventListener("click", async (e) => {
   const runId = e.currentTarget.dataset.runId;
   selectTab($("tab-evidence"));
   await loadEvidence(runId);
 });
 
-// --- Evidence Viewer ---
+// Evidence Viewer
 function renderSelectedEvidence(runId) {
   const run = state.evidenceRuns.find((r) => r.runId === runId) || state.evidenceRuns[0];
-  if (!run) {
-    $("evidence-empty").hidden = false;
-    $("evidence-content").hidden = true;
-    return;
-  }
+  if (!run) { $("evidence-empty").hidden = false; $("evidence-content").hidden = true; return; }
   $("evidence-empty").hidden = true;
   $("evidence-content").hidden = false;
 
-  // Environment proof banner
   const banner = $("env-proof-banner");
   banner.innerHTML = "";
   const env = run.networkProof?.environment;
   const audit = run.networkProof?.audit;
   if (env) {
-    const items = [
+    for (const txt of [
       `Mode: ${env.envMode}`,
       `FE: ${env.feUrl}`,
       `BE: ${env.beUrl}`,
       `Live API Calls: ${audit?.totalApiCalls ?? 0}`,
-      `Origin Integrity: ${audit?.originValid ? "VERIFIED" : "MISMATCH"}`,
-    ];
-    for (const txt of items) {
+      `Origin: ${audit?.originValid ? "VERIFIED" : "MISMATCH"}`,
+    ]) {
       const span = document.createElement("span");
       span.className = "pill " + (txt.includes("MISMATCH") ? "pill-fail" : "pill-ok");
       span.textContent = txt;
@@ -430,7 +376,6 @@ function renderSelectedEvidence(runId) {
     banner.textContent = `Run ID: ${run.runId}`;
   }
 
-  // Video
   const video = $("evidence-video");
   if (run.video) {
     video.src = `/api/evidence-file?run=${encodeURIComponent(run.runId)}&file=${encodeURIComponent(run.video)}`;
@@ -440,7 +385,6 @@ function renderSelectedEvidence(runId) {
     video.hidden = true;
   }
 
-  // Screenshots
   const gallery = $("screenshot-gallery");
   gallery.innerHTML = "";
   for (const shot of run.screenshots) {
@@ -463,18 +407,14 @@ function renderSelectedEvidence(runId) {
     gallery.appendChild(btn);
   }
 
-  // Network Proof API Table
   const ntbody = $("network-tbody");
   ntbody.innerHTML = "";
   const calls = run.networkProof?.apiCalls || [];
   if (calls.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 4;
-    td.className = "muted";
-    td.textContent = "No API calls recorded in network-proof.json.";
-    tr.appendChild(td);
-    ntbody.appendChild(tr);
+    td.colSpan = 4; td.className = "muted"; td.textContent = "No API calls recorded.";
+    tr.appendChild(td); ntbody.appendChild(tr);
   } else {
     for (const c of calls) {
       const tr = document.createElement("tr");
@@ -486,8 +426,7 @@ function renderSelectedEvidence(runId) {
       ntbody.appendChild(tr);
     }
   }
-
-  $("evidence-md-preview").textContent = run.evidenceTableMd || "(No evidence-table.md generated)";
+  $("evidence-md-preview").textContent = run.evidenceTableMd || "(No evidence-table.md)";
 }
 
 async function loadEvidence(preferredRunId = null) {
@@ -516,50 +455,28 @@ $("btn-refresh-evidence").addEventListener("click", () => loadEvidence($("eviden
 $("btn-copy-table").addEventListener("click", async () => {
   const md = $("evidence-md-preview").textContent;
   if (!md) return;
-  try {
-    await navigator.clipboard.writeText(md);
-    showToast("Copied evidence-table.md to clipboard!");
-  } catch {
-    showToast("Clipboard unavailable — copy from preview box below.", true);
-  }
+  try { await navigator.clipboard.writeText(md); showToast("Copied evidence-table.md!"); }
+  catch { showToast("Copy from preview box below.", true); }
 });
 
-// --- Usage Logs & Metrics ---
+// Usage Logs
 function renderUsageRows(filterText = "") {
   const tbody = $("usage-tbody");
   tbody.innerHTML = "";
   const q = filterText.trim().toLowerCase();
   const filtered = q
-    ? state.usageRows.filter((r) =>
-        [r.timestamp, r.task, r.type, r.mode, r.status, r.notes].join(" ").toLowerCase().includes(q)
-      )
+    ? state.usageRows.filter((r) => [r.timestamp, r.task, r.type, r.mode, r.status, r.notes].join(" ").toLowerCase().includes(q))
     : state.usageRows;
-
   if (filtered.length === 0) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 9;
-    td.className = "muted";
-    td.textContent = "No matching usage log rows.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    td.colSpan = 9; td.className = "muted"; td.textContent = "No matching usage log rows.";
+    tr.appendChild(td); tbody.appendChild(tr);
     return;
   }
-
   for (const r of filtered) {
     const tr = document.createElement("tr");
-    const vals = [
-      r.timestamp,
-      r.task,
-      r.type,
-      r.mode,
-      `${r.baselineMin}m`,
-      `${r.actualMin}m`,
-      r.autoSteps,
-      r.status,
-      r.notes,
-    ];
-    vals.forEach((v, idx) => {
+    [r.timestamp, r.task, r.type, r.mode, `${r.baselineMin}m`, `${r.actualMin}m`, r.autoSteps, r.status, r.notes].forEach((v, idx) => {
       const td = document.createElement("td");
       if (idx === 7) {
         const pill = document.createElement("span");
@@ -593,7 +510,6 @@ async function loadUsageLogs() {
 $("log-filter").addEventListener("input", (e) => renderUsageRows(e.target.value));
 $("btn-refresh-logs").addEventListener("click", loadUsageLogs);
 
-// --- Boot ---
 (async function boot() {
   try {
     await loadConfig();

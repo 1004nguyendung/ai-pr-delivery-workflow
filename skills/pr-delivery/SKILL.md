@@ -11,7 +11,7 @@ description: >-
 # PR Delivery Workflow (`pr-delivery`)
 
 ## Rule & Prompt Resolution
-Resolve relative paths from this skill's repository root (`../../rules/`, `../../prompts/`, `../../scripts/`):
+Resolve relative paths from this skill's repository root (`../../rules/`, `../../prompts/`, `../../bin/pr-delivery.mjs`):
 - **Step 1 Rules:** `rules/engineering-rules.md` (R1–R3, R5) + `rules/ac-evidence-rules.md` (E1) + `rules/openspec-verify-rules.md` (O1 when `openspec/` exists)
 - **Step 2 Rules:** `rules/engineering-rules.md` (R3, R5)
 - **Step 3 Rules:** `rules/adversarial-review-rules.md` (Lenses 1–3) + `rules/ac-evidence-rules.md` (E2, E4) + `rules/openspec-verify-rules.md` (O2–O3)
@@ -24,7 +24,7 @@ Read the applicable rule files before executing each step.
 ## Execution Protocol (5 Steps + 2 Mandatory Checkpoints)
 
 ### Step 1 — Intake, AC Extraction & Review Triage *(Read-Only)*
-1. Fetch PR/branch context by running `scripts/pr-intake-check.sh <owner/repo> <pr_number>` (or `gh pr view` + `gh api repos/<owner>/<repo>/pulls/<number>/comments` for inline review threads) plus `gh pr diff` and `gh pr checks`.
+1. Fetch PR/branch context by running `node bin/pr-delivery.mjs intake <owner/repo> <pr_number>` (uses GitHub GraphQL `reviewThreads` + CI `statusCheckRollup`) plus `gh pr diff`.
    - Always respect **R3.1 (PR State Guard)**: check `state` (`OPEN` vs `MERGED`) before triggering Conflict Branch 2.
 2. Extract Acceptance Criteria (`AC-1..AC-N`).
    - **Exception Branch 1:** If AC is missing or ambiguous, draft proposed testable ACs and halt for confirmation.
@@ -47,10 +47,10 @@ Read the applicable rule files before executing each step.
    - **Lens 3 (`Invariants & Property Test`):** List 2–5 implicit invariants, hunt counterexamples (null/boundary/concurrency/enum/limit), and verify regression/property test coverage.
 3. Run **AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic PR:** Collect sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
-   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. — either via `visual-verify/src/cli.mjs` (recorded video with visible mouse cursor + click ripple + step subtitles + auto DOM-boxed `[AC-x].png` + `evidence-table.md`) or via `scripts/annotate-evidence.py` for static captures.
-4. Run security scan (`scripts/security-check.sh` on staged/diff files).
+   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. captured against the **real target environment** via `node bin/pr-delivery.mjs verify` (video with smooth cursor + typing + subtitles + auto DOM-boxed `[AC-x].png` + `network-proof.json` + `evidence-table.md`).
+4. Run security scan (`node bin/pr-delivery.mjs security --staged .`).
 5. **Exception Handling:**
-   - **Exception Branch 3 (Verify/Security Fail or Counterexample Found):** Halt immediately, report exact failing step & error output, record `STATUS=FAIL` via `scripts/log-run.sh`, retry fix at most **2 times** within scope, then escalate to human.
+   - **Exception Branch 3 (Verify/Security Fail or Counterexample Found):** Halt immediately, report exact failing step & error output, record `STATUS=FAIL` via `node bin/pr-delivery.mjs log`, retry fix at most **2 times** within scope, then escalate to human.
    - **Exception Branch 4 (Missing AC Evidence / Missing FE Annotated Screenshot):** **HARD BLOCK** — do not proceed to Step 4 until evidence is attached or explicitly handed off to developer for local capture.
 6. **🛑 CHECKPOINT 2 (HARD STOP):** Present Diff Summary, Verify Outputs, 3-Lens Report, AC Evidence Table (with FE screenshot status), Conventional Commit message, and Drafted Replies for every review thread. **WAIT for explicit developer approval** before committing/pushing/replying.
 
@@ -61,4 +61,4 @@ Read the applicable rule files before executing each step.
 4. Post replies to every handled GitHub review thread (both `FIX` with commit reference and `REFUTE` with technical evidence).
 
 ### Step 5 — Automated Usage Logging
-Run `scripts/log-run.sh` to append a structured run record (timestamp, anonymized/sanitized task ref, mode, duration, automated steps count, status, error note).
+Run `node bin/pr-delivery.mjs log --task ... --type ... --status ...` to append a structured run record (timestamp, sanitized task ref, mode, duration, automated steps count, status, error note).

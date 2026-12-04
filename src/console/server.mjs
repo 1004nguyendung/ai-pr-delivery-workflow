@@ -1,0 +1,249 @@
+/**
+ * Zero-dependency Local Control Console Server (127.0.0.1:4310).
+ * Protected against DNS rebinding, cross-site CSRF, and path traversal.
+ */
+
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { probeHttp } from "../env-orchestrator.mjs";
+import { parseUsageLog } from "../usage-log.mjs";
+import { defaultConfigPath, getActiveProfile, loadConfig, saveConfig } from "./config-store.mjs";
+import { JobRunner } from "./runner.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const PUBLIC_DIR = path.join(__dirname, "public");
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".srt": "text/plain; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webm": "video/webm",
+  ".mp4": "video/mp4",
+  ".svg": "image/svg+xml",
+};
+
+const ALLOWED_LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+export function isAllowedLocalRequest(headers, method = "GET") {
+  const hostHeader = String(headers?.host || "").trim();
+  if (hostHeader) {
+    try {
+      const h = new URL(`http://${hostHeader}`).hostname.toLowerCase();
+      if (!ALLOWED_LOCAL_HOSTS.has(h)) return { ok: false, reason: `Forbidden Host header: ${h}` };
+    } catch {
+      return { ok: false, reason: "Malformed Host header" };
+    }
+  }
+  const originHeader = String(headers?.origin || "").trim();
+  if (originHeader) {
+    try {
+      const o = new URL(originHeader).hostname.toLowerCase();
+      if (!ALLOWED_LOCAL_HOSTS.has(o)) return { ok: false, reason: `Forbidden cross-site Origin: ${originHeader}` };
+    } catch {
+      return { ok: false, reason: "Malformed Origin header" };
+    }
+  }
+  const fetchSite = String(headers?.["sec-fetch-site"] || "").trim().toLowerCase();
+  if (["POST", "PUT", "DELETE", "PATCH"].includes(method.toUpperCase()) && fetchSite === "cross-site") {
+    return { ok: false, reason: "Forbidden cross-site mutating request" };
+  }
+  return { ok: true, reason: null };
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req, maxBytes = 256 * 1024) {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk.toString("utf-8");
+    if (raw.length > maxBytes) throw new Error("Request body too large");
+  }
+  return raw ? JSON.parse(raw) : {};
+}
+
+export function listEvidenceRuns(evidenceRoot) {
+  if (!fs.existsSync(evidenceRoot)) return [];
+  return fs
+    .readdirSync(evidenceRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => {
+      const dir = path.join(evidenceRoot, d.name);
+      const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
+      const readOpt = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
+      let networkProof = null;
+      const npRaw = readOpt("network-proof.json");
+      if (npRaw) {
+        try { networkProof = JSON.parse(npRaw); } catch { networkProof = null; }
+      }
+      return {
+        runId: d.name,
+        updatedAt: fs.statSync(dir).mtime.toISOString(),
+        video: files.find((f) => f === "demo.mp4" || f === "demo.webm") || null,
+        screenshots: files.filter((f) => f.endsWith(".png") || f.endsWith(".jpg")).sort(),
+        networkProof,
+        evidenceTableMd: readOpt("evidence-table.md"),
+      };
+    })
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+    .slice(0, 30);
+}
+
+export function resolveSafeEvidenceFile(evidenceRoot, runId, fileName) {
+  if (!runId || !fileName) return null;
+  if ([runId, fileName].some((s) => s.includes("..") || s.includes("/") || s.includes("\\"))) return null;
+  const rootAbs = path.resolve(evidenceRoot);
+  const candidate = path.resolve(rootAbs, runId, fileName);
+  if (!candidate.startsWith(rootAbs + path.sep)) return null;
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return null;
+  return candidate;
+}
+
+export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot = REPO_ROOT } = {}) {
+  const runner = new JobRunner({ repoRoot });
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const guard = isAllowedLocalRequest(req.headers, req.method);
+      if (!guard.ok) return sendJson(res, 403, { error: guard.reason });
+
+      const url = new URL(req.url, "http://127.0.0.1");
+      const { pathname } = url;
+
+      if (req.method === "GET" && pathname === "/api/config") {
+        return sendJson(res, 200, { config: loadConfig(configPath), configPath });
+      }
+      if (req.method === "PUT" && pathname === "/api/config") {
+        const saved = saveConfig(await readJsonBody(req), configPath);
+        return sendJson(res, 200, { config: saved, configPath });
+      }
+      if (req.method === "POST" && pathname === "/api/health-check") {
+        const body = await readJsonBody(req);
+        const cfg = loadConfig(configPath);
+        const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
+        const feUrl = body.feHealthUrl || profile.feHealthUrl || body.feUrl || profile.feUrl;
+        const beUrl = body.beHealthUrl || profile.beHealthUrl || body.beUrl || profile.beUrl;
+        const [fe, be] = await Promise.all([
+          feUrl ? probeHttp(feUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
+          beUrl ? probeHttp(beUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
+        ]);
+        return sendJson(res, 200, { checkedAt: new Date().toISOString(), fe: { url: feUrl, ...fe }, be: { url: beUrl, ...be } });
+      }
+
+      if (req.method === "GET" && pathname === "/api/jobs") {
+        return sendJson(res, 200, { jobs: runner.listJobs() });
+      }
+      if (req.method === "POST" && pathname === "/api/jobs/run") {
+        const body = await readJsonBody(req);
+        const cfg = loadConfig(configPath);
+        const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
+        const job = runner.startJob(body.action, body.params || {}, cfg, profile);
+        return sendJson(res, 201, { job });
+      }
+
+      const stopMatch = pathname.match(/^\/api\/jobs\/([a-f0-9]+)\/stop$/);
+      if (req.method === "POST" && stopMatch) {
+        const job = runner.stopJob(stopMatch[1]);
+        return job ? sendJson(res, 200, { job }) : sendJson(res, 404, { error: "Job not found" });
+      }
+
+      const streamMatch = pathname.match(/^\/api\/jobs\/([a-f0-9]+)\/stream$/);
+      if (req.method === "GET" && streamMatch) {
+        const jobId = streamMatch[1];
+        const snapshot = runner.getJob(jobId);
+        if (!snapshot) return sendJson(res, 404, { error: "Job not found" });
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+        if (snapshot.status !== "running") { res.end(); return; }
+        const unsub = runner.subscribe(jobId, ({ event, payload }) => {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+          if (event === "done") { unsub(); res.end(); }
+        });
+        req.on("close", () => unsub());
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/evidence") {
+        const cfg = loadConfig(configPath);
+        return sendJson(res, 200, { evidenceRoot: cfg.evidenceRoot, runs: listEvidenceRuns(cfg.evidenceRoot) });
+      }
+      if (req.method === "GET" && pathname === "/api/evidence-file") {
+        const cfg = loadConfig(configPath);
+        const filePath = resolveSafeEvidenceFile(cfg.evidenceRoot, url.searchParams.get("run"), url.searchParams.get("file"));
+        if (!filePath) return sendJson(res, 404, { error: "Evidence file not found" });
+        const ext = path.extname(filePath).toLowerCase();
+        const mime = MIME_TYPES[ext] || "application/octet-stream";
+        const stat = fs.statSync(filePath);
+        const range = req.headers.range;
+        if (range && (ext === ".webm" || ext === ".mp4")) {
+          const m = range.match(/bytes=(\d+)-(\d*)/);
+          if (m) {
+            const start = parseInt(m[1], 10);
+            const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+            res.writeHead(206, {
+              "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+              "Accept-Ranges": "bytes",
+              "Content-Length": end - start + 1,
+              "Content-Type": mime,
+            });
+            fs.createReadStream(filePath, { start, end }).pipe(res);
+            return;
+          }
+        }
+        res.writeHead(200, { "Content-Type": mime, "Content-Length": stat.size, "Accept-Ranges": "bytes" });
+        fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/logs") {
+        const cfg = loadConfig(configPath);
+        const exists = fs.existsSync(cfg.usageLogFile);
+        const parsed = parseUsageLog(exists ? fs.readFileSync(cfg.usageLogFile, "utf-8") : "");
+        return sendJson(res, 200, { logFile: cfg.usageLogFile, exists, rows: [...parsed.rows].reverse(), summary: parsed.summary });
+      }
+
+      if (req.method === "GET") {
+        const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        const assetPath = path.resolve(PUBLIC_DIR, rel);
+        if (!assetPath.startsWith(PUBLIC_DIR + path.sep) && assetPath !== path.join(PUBLIC_DIR, "index.html")) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        if (fs.existsSync(assetPath) && fs.statSync(assetPath).isFile()) {
+          const ext = path.extname(assetPath).toLowerCase();
+          res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream", "Cache-Control": "no-cache" });
+          fs.createReadStream(assetPath).pipe(res);
+          return;
+        }
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message || String(err) });
+    }
+  });
+
+  return { server, runner };
+}
+
+export function startConsoleServer(port = 4310) {
+  const { server } = createConsoleServer();
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`[OK] AI PR Delivery Local Control Console running at http://127.0.0.1:${port}`);
+    console.log(`[INFO] Local-only bind (127.0.0.1). Config stored outside Git at: ${defaultConfigPath()}`);
+  });
+  return server;
+}

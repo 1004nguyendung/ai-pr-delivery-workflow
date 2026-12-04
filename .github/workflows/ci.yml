@@ -11,37 +11,25 @@ permissions:
 
 jobs:
   verify:
-    name: Tests & Security Hygiene
+    name: Unified Node Tests & Security Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install Pillow for screenshot annotation tests
-        run: python3 -m pip install --no-cache-dir pillow
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install visual-verify dependencies
-        working-directory: visual-verify
+      - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Ensure scripts are executable
-        run: chmod +x install.sh scripts/*.sh scripts/*.py dashboard/server.mjs
+      - name: Ensure executable permissions
+        run: chmod +x install.sh bin/pr-delivery.mjs examples/demo-sandbox.mjs
 
-      - name: Run Python unit & property-based invariant tests
-        run: python3 -m unittest discover -s tests -v
-
-      - name: Run Node visual-verify & dashboard HTTP/SSE tests
-        run: node --test tests/test_visual_verify.mjs tests/test_dashboard.mjs
+      - name: Run unified test suite
+        run: npm test
 
       - name: Run security hygiene scan
-        run: ./scripts/security-check.sh .
+        run: npm run security

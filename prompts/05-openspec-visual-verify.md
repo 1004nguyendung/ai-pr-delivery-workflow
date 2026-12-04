@@ -18,13 +18,13 @@ Inputs:
 
 Tasks:
 1. If an OpenSpec `spec.md` is provided, scaffold the verify script:
-   `node visual-verify/src/cli.mjs scaffold <spec.md> --out <verify-script.mjs>`
+   `node bin/pr-delivery.mjs scaffold <spec.md> --out <verify-script.mjs>`
 2. Bind real Playwright locators (`getByRole`, `getByLabel`, `getByTestId`) inside `export async function run(page, driver, env)` navigating directly to `env.feUrl` (NEVER `page.setContent()`):
    - `driver.type(...)` for visible character-by-character input
    - `driver.click(...)` for smooth visible cursor movement + click ripple
    - `driver.step(...)` for clear step subtitles
    - `driver.captureAC(...)` after each real assertion for DOM-boxed `[AC-x].png` screenshots with subtitles
 3. Run against the real environment:
-   `node visual-verify/src/cli.mjs run <verify-script.mjs> --env-mode <mode> --fe-url <FE_URL> --be-url <BE_URL> [--storage-state <auth.json>] --out-dir <output-dir>`
+   `node bin/pr-delivery.mjs verify <verify-script.mjs> --env-mode <mode> --fe-url <FE_URL> --be-url <BE_URL> [--storage-state <auth.json>] --out-dir <output-dir>`
 4. Confirm `network-proof.json` shows real API calls to the expected Backend origin (zero origin mismatch, zero 5xx) and present `demo.mp4`/`demo.webm`, `subtitles.srt`, `[AC-x].png`, `network-proof.json`, and `evidence-table.md` at Checkpoint 2.
 ```

@@ -1,14 +1,12 @@
 /**
- * Local hot-reloadable configuration store (~/.pr-delivery-config.json).
- *
- * Stored strictly outside Git with 0600 permissions so local paths, ports,
- * auth storageState paths, and optional Slack webhooks never enter version control.
+ * Local hot-reloadable configuration store (~/.pr-delivery-config.json, mode 0600).
  */
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_ENV_MODES } from "../visual-verify/src/env_orchestrator.mjs";
+import { VALID_ENV_MODES } from "../env-orchestrator.mjs";
+import { defaultUsageLogPath } from "../usage-log.mjs";
 
 export function defaultConfigPath() {
   return process.env.PR_DELIVERY_CONFIG_FILE || path.join(os.homedir(), ".pr-delivery-config.json");
@@ -23,7 +21,7 @@ export function createDefaultConfig() {
     version: 1,
     activeProfileId: "default",
     evidenceRoot: defaultEvidenceRoot(),
-    usageLogFile: process.env.WORKFLOW_LOG_FILE || path.join(os.homedir(), ".pr-delivery-usage-log.md"),
+    usageLogFile: defaultUsageLogPath(),
     webhookUrl: "",
     profiles: [
       {
@@ -72,14 +70,12 @@ export function sanitizeProfile(raw, idx = 0) {
 
 export function validateAndNormalizeConfig(raw) {
   const fallback = createDefaultConfig();
-  const profilesInput = Array.isArray(raw?.profiles) && raw.profiles.length > 0 ? raw.profiles : fallback.profiles;
+  const input = Array.isArray(raw?.profiles) && raw.profiles.length > 0 ? raw.profiles : fallback.profiles;
   const seen = new Set();
   const profiles = [];
-  for (let i = 0; i < profilesInput.length; i++) {
-    const p = sanitizeProfile(profilesInput[i], i);
-    if (seen.has(p.id)) {
-      p.id = `${p.id}-${i + 1}`;
-    }
+  for (let i = 0; i < input.length; i++) {
+    const p = sanitizeProfile(input[i], i);
+    if (seen.has(p.id)) p.id = `${p.id}-${i + 1}`;
     seen.add(p.id);
     profiles.push(p);
   }
@@ -102,8 +98,7 @@ export function loadConfig(configPath = defaultConfigPath()) {
     return initial;
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    return validateAndNormalizeConfig(parsed);
+    return validateAndNormalizeConfig(JSON.parse(fs.readFileSync(configPath, "utf-8")));
   } catch {
     return createDefaultConfig();
   }
@@ -119,7 +114,7 @@ export function saveConfig(nextRaw, configPath = defaultConfigPath()) {
   try {
     fs.chmodSync(configPath, 0o600);
   } catch {
-    // Best-effort chmod on platforms that ignore POSIX mode
+    // best-effort
   }
   return normalized;
 }

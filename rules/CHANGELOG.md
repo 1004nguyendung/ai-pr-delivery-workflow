@@ -12,6 +12,13 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.0.0` — 2026-12-05 (Clean Single-Stack Node.js Architecture & Executive Documentation)
+- **Architectural Simplification ("Delete Half"):**
+  - Eliminated multi-language fragmentation (removed redundant Python scripts, Bash wrappers, and nested `package.json`) — unified the entire toolchain into a single **Node.js 20+ ESM** codebase (`bin/pr-delivery.mjs` + `src/` + `tests/all.test.mjs`) with zero extra test dependencies and a single `npm test` command.
+  - Separated self-test demo harness cleanly out of production CLI into `examples/demo-sandbox.mjs`.
+  - Replaced heuristic `+3%` progress bar in `src/console/runner.mjs` with a **deterministic milestone stepper** driven strictly by real `[PHASE]` / `[ENV OK]` / `[CAPTURE]` / exit events.
+  - Added visual UI verification screenshots (`docs/assets/*.png`) captured directly from the live Console UI and rewrote `README.md` with clear PM/Manager value framing, Before/After table, inline Mermaid diagram, and real screenshots.
+
 ### `v1.6.1` — 2026-12-05 (GitHub Actions CI + Localhost CSRF / DNS-Rebinding Guard)
 - **Hardened `dashboard/server.mjs`:** Added `isAllowedLocalRequest()` validating `Host`, `Origin`, and `Sec-Fetch-Site` headers to reject cross-site CSRF and DNS-rebinding requests with HTTP `403`.
 - **Added `.github/workflows/ci.yml`:** Automated CI running Python unit/property tests, Node visual-verify & dashboard HTTP/SSE tests, and `./scripts/security-check.sh .` on every push and PR.

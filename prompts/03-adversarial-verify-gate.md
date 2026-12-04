@@ -11,8 +11,8 @@ Execute Step 3 of `pr-delivery` (Mode: <scoped-pr | deep-audit>):
    - Lens 2 (Delete half): Redundant/over-engineered code pruned without breaking behavior.
    - Lens 3 (Invariants & Property Tests): List 2-5 implicit invariants, test counterexamples, confirm regression/property tests exist.
 3. Verify 1-to-1 AC Evidence (rules/ac-evidence-rules.md):
-   - Map every AC-x to concrete proof (test/API output for BE; annotated `[AC-x]` screenshot for FE using scripts/annotate-evidence.py if needed).
+   - Map every AC-x to concrete proof (test/API output for BE; live video + auto DOM-boxed `[AC-x]` screenshots for FE via `node bin/pr-delivery.mjs verify`).
    - If ANY AC lacks evidence, BLOCK and list missing items (Branch 4).
-4. Run security scan (`scripts/security-check.sh`).
+4. Run security scan (`node bin/pr-delivery.mjs security --staged .`).
 5. STOP at Checkpoint 2 with: Diff summary + Verify output + 3-Lens report + AC Evidence table + Commit message + Drafted reviewer replies.
 ```

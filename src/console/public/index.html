@@ -13,12 +13,12 @@
       <span class="brand-dot" aria-hidden="true"></span>
       <div>
         <h1>AI PR Delivery Console</h1>
-        <p class="subtitle">Local-only · Realtime Env · SSE Logs · Visual Evidence</p>
+        <p class="subtitle">Unified Node CLI · Realtime Env · SSE Logs · Visual Evidence</p>
       </div>
     </div>
     <div class="topbar-controls">
       <label class="inline-select">
-        <span>Active Profile</span>
+        <span>Profile</span>
         <select id="header-profile-select" aria-label="Active project profile"></select>
       </label>
       <div class="health-pills" aria-live="polite">
@@ -39,17 +39,17 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-    <!-- PANEL 1: LIVE RUNNER & PROGRESS -->
+    <!-- PANEL 1: LIVE RUNNER & REAL MILESTONES -->
     <section id="panel-runner" role="tabpanel" aria-labelledby="tab-runner">
       <div class="panel-inner grid-runner">
         <div class="card">
-          <h2>Trigger Workflow Actions</h2>
-          <p class="muted">Actions hot-read the active profile from <code>~/.pr-delivery-config.json</code> — no code edits required.</p>
+          <h2>Workflow Actions</h2>
+          <p class="muted">Reads active profile live from <code>~/.pr-delivery-config.json</code>.</p>
 
           <div class="action-group">
             <h3>1. PR Intake &amp; Gate Check (GraphQL)</h3>
             <div class="row-inputs">
-              <input id="run-repo" type="text" placeholder="owner/repo (uses active profile repo if blank)" />
+              <input id="run-repo" type="text" placeholder="owner/repo" />
               <input id="run-pr" type="number" min="1" placeholder="PR #" class="w-sm" />
               <label class="check-inline"><input id="run-strict" type="checkbox" checked /> Strict</label>
               <button type="button" id="btn-run-intake" class="btn btn-primary">Run Intake</button>
@@ -57,20 +57,20 @@
           </div>
 
           <div class="action-group">
-            <h3>2. Visual Verify Recording (Cursor + Subtitles + Origin Proof)</h3>
+            <h3>2. Visual Verify Recording (Cursor · Subtitles · Origin Proof)</h3>
             <div class="row-actions">
-              <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Visual Verify</button>
-              <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Local Demo</button>
-              <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed Chrome</label>
+              <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Verify</button>
+              <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Demo</button>
+              <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed</label>
             </div>
           </div>
 
           <div class="action-group">
-            <h3>3. Security Hygiene &amp; Automated Tests</h3>
+            <h3>3. Security Hygiene &amp; Tests</h3>
             <div class="row-actions">
-              <button type="button" id="btn-run-sec" class="btn btn-secondary">Security Scan (Dir)</button>
-              <button type="button" id="btn-run-sec-staged" class="btn btn-secondary">Security Scan (--staged)</button>
-              <button type="button" id="btn-run-tests" class="btn btn-secondary">Run All Tests</button>
+              <button type="button" id="btn-run-sec" class="btn btn-secondary">Security Scan</button>
+              <button type="button" id="btn-run-sec-staged" class="btn btn-secondary">Scan --staged</button>
+              <button type="button" id="btn-run-tests" class="btn btn-secondary">Run Tests</button>
             </div>
           </div>
 
@@ -83,8 +83,8 @@
         <div class="card terminal-card">
           <div class="terminal-head">
             <div>
-              <h2 id="active-job-title">Live Progress &amp; Streamed Logs</h2>
-              <p id="active-job-meta" class="muted">Select or start a job to stream real-time output via SSE.</p>
+              <h2 id="active-job-title">Live Stream &amp; Milestone Stepper</h2>
+              <p id="active-job-meta" class="muted">Start or select a job to view deterministic phase progress and SSE logs.</p>
             </div>
             <div class="row-actions">
               <button type="button" id="btn-open-job-evidence" class="btn btn-secondary" hidden>Open Evidence</button>
@@ -92,12 +92,9 @@
             </div>
           </div>
 
-          <div class="progress-wrap" aria-label="Job progress">
-            <div class="progress-track">
-              <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
-            </div>
-            <span id="progress-label" class="progress-label">Idle · 0%</span>
-          </div>
+          <ol id="milestone-stepper" class="milestone-stepper" aria-label="Job milestones">
+            <li class="ms-item">Ready — waiting for action</li>
+          </ol>
 
           <pre id="terminal-output" class="terminal-output" tabindex="0" aria-live="off">Ready.</pre>
         </div>
@@ -111,12 +108,12 @@
           <div class="section-head">
             <div>
               <h2>Realtime Environment &amp; Project Profiles</h2>
-              <p class="muted">Saved locally outside Git (<code id="config-path-label">~/.pr-delivery-config.json</code>, mode <code>0600</code>). Updates take effect immediately.</p>
+              <p class="muted">Stored outside Git at <code id="config-path-label">~/.pr-delivery-config.json</code> (mode <code>0600</code>). Changes apply immediately.</p>
             </div>
             <div class="row-actions">
               <button type="button" id="btn-new-profile" class="btn btn-secondary">+ New Profile</button>
-              <button type="button" id="btn-delete-profile" class="btn btn-danger">Delete Profile</button>
-              <button type="button" id="btn-save-config" class="btn btn-primary">Save Settings Realtime</button>
+              <button type="button" id="btn-delete-profile" class="btn btn-danger">Delete</button>
+              <button type="button" id="btn-save-config" class="btn btn-primary">Save Settings</button>
             </div>
           </div>
 
@@ -138,16 +135,16 @@
               </select>
             </label>
             <label>
-              <span>Auth Storage State Path (*.auth.json, optional)</span>
+              <span>Auth Storage State (*.auth.json, optional)</span>
               <input id="f-storageState" type="text" placeholder="/tmp/dev.auth.json" />
             </label>
 
             <label>
-              <span>Frontend Target URL (Domain or http://localhost:PORT)</span>
+              <span>Frontend URL (Domain or http://localhost:PORT)</span>
               <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
             </label>
             <label>
-              <span>Backend Target URL (Dev API or http://localhost:PORT)</span>
+              <span>Backend URL (Dev API or http://localhost:PORT)</span>
               <input id="f-beUrl" type="url" placeholder="https://dev-api.example.com" />
             </label>
 
@@ -157,11 +154,11 @@
             </label>
             <label>
               <span>Backend Health URL (optional override)</span>
-              <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/actuator/health" />
+              <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/health" />
             </label>
 
             <label>
-              <span>Frontend Start Command (optional auto-spawn)</span>
+              <span>Frontend Start Command (optional)</span>
               <input id="f-feCmd" type="text" placeholder="npm run dev -- --port 5173" />
             </label>
             <label>
@@ -170,7 +167,7 @@
             </label>
 
             <label>
-              <span>Backend Start Command (optional auto-spawn)</span>
+              <span>Backend Start Command (optional)</span>
               <input id="f-beCmd" type="text" placeholder="./gradlew bootRun" />
             </label>
             <label>
@@ -208,7 +205,7 @@
         <div class="card">
           <div class="section-head">
             <div>
-              <h2>Visual Evidence Viewer (Video · Annotated Screenshots · Network Proof)</h2>
+              <h2>Visual Evidence Viewer</h2>
               <p class="muted">Root: <code id="evidence-root-label">—</code></p>
             </div>
             <div class="row-actions">
@@ -219,7 +216,7 @@
           </div>
 
           <div id="evidence-empty" class="empty-state">
-            No visual evidence runs found yet. Run <strong>Visual Verify</strong> or <strong>Full-Stack Local Demo</strong> in the Live Runner tab!
+            No visual evidence runs yet. Click <strong>Run Full-Stack Demo</strong> or <strong>Run Profile Verify</strong> in Tab 1.
           </div>
 
           <div id="evidence-content" hidden>
@@ -319,7 +316,6 @@
     </section>
   </main>
 
-  <!-- Native <dialog> modal lightbox (no manual role="dialog" / aria-modal per Modern Web Guidance) -->
   <dialog id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
     <div class="lightbox-head">
       <h1 id="lightbox-title">Screenshot Preview</h1>
