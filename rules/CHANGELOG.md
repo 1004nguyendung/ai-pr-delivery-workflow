@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v1.3.0` — 2026-12-04 (Hardened CLI Scripts + 19 Unit & Property-Based Invariant Tests)
+- **Trigger:** Self-auditing the workflow's own scripts against `rules/adversarial-review-rules.md` (Lens 3) uncovered 6 concrete tooling defects (no GraphQL unresolved/resolved thread separation, unreadable bitmap font in `annotate-evidence.py`, unescaped Markdown pipes in `log-run.sh`, hardcoded `/tmp` file in `security-check.sh`, unsafe `rm -rf` in `install.sh`, and zero automated tests).
+- **Hardened CLI Tooling:**
+  - `scripts/pr_intake.py` + `scripts/pr-intake-check.sh`: Upgraded to GitHub GraphQL `reviewThreads` (`isResolved` / `isOutdated`) + `statusCheckRollup` CI failure detection + `--json` & `--strict` gate exit codes.
+  - `scripts/annotate-evidence.py`: Added Retina/HiDPI auto-scaled TrueType fonts, percentage coordinate support (`10%,20%,80%,90%`), strict coordinate validation, and canvas-clamped callout pills.
+  - `scripts/log_run.py` + `scripts/log-run.sh`: Added Markdown pipe/newline escaping, strict input validation, and `--summary` metrics aggregation.
+  - `scripts/security-check.sh`: Replaced hardcoded temp file with `mktemp` + `trap`, added `--staged` git diff scanning, JWT/Bearer/private key detection.
+  - `install.sh`: Safe timestamped backup for existing non-symlink directories + `--check` & `--uninstall`.
+- **Added `tests/` (19 tests — Unit + 1,100+ randomized property-based invariant trials):** `test_pr_intake.py`, `test_annotate_evidence.py`, `test_log_run.py`, `test_security_and_install.py`.
+
 ### `v1.2.0` — 2026-12-04 (Refined After Large FE PR & BE Bot-Review Audits #1–#3)
 - **Trigger:**
   1. Auditing two 25+ file FE PRs (`has_image: false` vs `has_image: true`) showed that requiring one separate screenshot per AC creates unnecessary noise on multi-AC pages, while pure hook/type FE PRs need a clean non-visual exemption to prevent false-positive blocks.

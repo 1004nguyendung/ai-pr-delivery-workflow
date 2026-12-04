@@ -8,7 +8,7 @@ Designed to work with **Antigravity CLI (`agy`)**, **Claude Code**, **Cursor**, 
 
 ## Packaging & Reusability
 
-- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh`, `scripts/log-run.sh`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
+- **Packaging formats:** `CLI` (`install.sh`, `scripts/pr-intake-check.sh` / `pr_intake.py`, `scripts/log-run.sh` / `log_run.py`, `scripts/annotate-evidence.py`, `scripts/security-check.sh`) + `Prompt template` (`skills/pr-delivery/SKILL.md`, `prompts/*.md`, `rules/*.md`).
 - **Zero project lock-in:** Works on any Git + GitHub repository (FE or BE) without embedding proprietary source code or credentials.
 
 ---
@@ -21,15 +21,20 @@ git clone https://github.com/1004nguyendung/ai-pr-delivery-workflow.git
 cd ai-pr-delivery-workflow
 ```
 
-### Step 2: Install the CLI skill locally
+### Step 2: Install & verify the CLI skill locally
 ```bash
-chmod +x install.sh scripts/*.sh
+chmod +x install.sh scripts/*.sh scripts/*.py
 ./install.sh
+./install.sh --check
 ```
-This links `skills/pr-delivery` into `~/.gemini/config/skills/pr-delivery` (Antigravity CLI) and `~/.claude/skills/pr-delivery` (Claude Code). For Cursor, reference `skills/pr-delivery/SKILL.md` and `rules/*.md`.
+This safely links `skills/pr-delivery` into `~/.gemini/config/skills/pr-delivery` (Antigravity CLI) and `~/.claude/skills/pr-delivery` (Claude Code) — backing up any existing non-symlink directory instead of deleting it. Use `./install.sh --uninstall` to remove symlinks cleanly.
 
 ### Step 3: Run on any PR or Ticket
-Open your target git repository in your AI CLI and invoke the skill:
+Run the Step 1 GraphQL PR intake & hard-gate evaluator directly from CLI (supports `--json` and `--strict`):
+```bash
+./scripts/pr-intake-check.sh <owner>/<repo> <pr_number> --strict
+```
+Or open your target git repository in your AI CLI and invoke the skill:
 ```text
 Use skill pr-delivery to audit and process PR https://github.com/<org>/<repo>/pull/<number>
 ```
@@ -37,6 +42,12 @@ Or run in read-only audit mode first (stops at Checkpoint 1 without modifying fi
 ```text
 Use skill pr-delivery in audit-only mode for PR https://github.com/<org>/<repo>/pull/<number>
 ```
+
+### Automated Test Suite (Unit + Property-Based Invariant Tests)
+```bash
+python3 -m unittest discover -s tests -v
+```
+Verifies GraphQL thread/CI/gate logic, `annotate-evidence.py` geometric canvas bounds (300 randomized trials), `log-run.sh` Markdown table integrity under hostile inputs (200 randomized trials), `security-check.sh --staged`, and safe `install.sh` backup behavior.
 
 ---
 
@@ -81,5 +92,6 @@ See full Mermaid diagram and exception branches in [`docs/workflow-diagram.md`](
 ## Data Security & Compliance
 
 - **No secrets in prompts or git:** Never paste API keys, access tokens, or `.env` values into AI chats or commits. All tools read credentials strictly from local environment variables or OS keyring (`gh auth`).
-- **Pre-push security scan:** Run `./scripts/security-check.sh` before pushing to verify zero leaked tokens/keys or unintended internal references.
+- **Pre-push security scan:** Run `./scripts/security-check.sh` (full repo) or `./scripts/security-check.sh --staged` (pre-commit staged diff) to verify zero leaked tokens/keys/JWTs or forbidden `.env`/`.pem`/`.key` files.
+- **Usage summary metrics:** Run `./scripts/log-run.sh --summary` to aggregate total runs, pass rate, time saved, and automation rate from your local usage log.
 - **Separation of public template vs internal logs:** Keep company ticket/PR URLs and internal evidence logs inside company-controlled tools (GitHub org / Drive / Wiki) — never commit proprietary code or customer data to a public template repository.
