@@ -84,7 +84,7 @@ npm run console
 | :--- | :--- |
 | Kéo nội dung ticket & comment từ Backlog | `node bin/pr-delivery.mjs ticket <BACKLOG_URL \| ISSUE_KEY>` |
 | Mở Web Console (đổi env realtime, xem log/video/ảnh) | `npm run console` *(hoặc `node bin/pr-delivery.mjs console`)* |
-| OpenSpec: liệt kê / validate `--strict` / scaffold verify | `node bin/pr-delivery.mjs openspec <list\|validate\|scaffold> [changeId]` |
+| OpenSpec: init local-only / list / validate `--strict` / scaffold | `node bin/pr-delivery.mjs openspec <init-local\|list\|validate\|scaffold> [changeId]` |
 | Audit 1 PR GitHub (GraphQL `reviewThreads` + CI gates) | `node bin/pr-delivery.mjs intake <PR_URL> --strict` |
 | Lưu phiên đăng nhập 1 lần cho domain có login | `node bin/pr-delivery.mjs auth-save --url https://<domain>/login --out /tmp/dev.auth.json` |
 | Chạy quay video + chụp ảnh AC trên môi trường thật | `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <mode> --require-api-calls ...` |

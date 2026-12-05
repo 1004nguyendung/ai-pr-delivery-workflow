@@ -192,3 +192,59 @@ export function scaffoldFromOpenSpecChange(projectDir, changeId, outPath) {
     outPath: absOut,
   };
 }
+
+/**
+ * Initialize OpenSpec strictly for local machine use (zero impact on teammates or `.gitignore`).
+ * - Runs `openspec init --tools none --no-animation` (creates only `openspec/`, no agent tool dotfiles)
+ * - Adds `openspec/` to `<git-common-dir>/info/exclude` (applies across repo and all git worktrees)
+ */
+export function initOpenSpecLocal(projectDir = process.cwd()) {
+  const root = path.resolve(projectDir);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`Project directory does not exist: ${root}`);
+  }
+
+  const openspecDir = path.join(root, "openspec");
+  let alreadyInitialized = fs.existsSync(openspecDir);
+  if (!alreadyInitialized) {
+    const bin = resolveOpenSpecBin();
+    execFileSync(bin, ["init", "--tools", "none", "--no-animation", root], {
+      cwd: root,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+
+  let excludePath = null;
+  let excludeAdded = false;
+  try {
+    const commonDirRaw = execFileSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (commonDirRaw) {
+      const commonDir = path.resolve(root, commonDirRaw);
+      excludePath = path.join(commonDir, "info", "exclude");
+      fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+      const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf-8") : "";
+      const hasRule = existing
+        .split(/\r?\n/)
+        .some((line) => line.trim() === "openspec/" || line.trim() === "/openspec/");
+      if (!hasRule) {
+        const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+        fs.appendFileSync(excludePath, `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`, "utf-8");
+        excludeAdded = true;
+      }
+    }
+  } catch {
+    excludePath = null;
+  }
+
+  return {
+    projectDir: root,
+    openspecDir,
+    alreadyInitialized,
+    excludePath,
+    excludeAdded,
+  };
+}

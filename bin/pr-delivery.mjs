@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "../src/console/config-store.mjs";
 import { startConsoleServer } from "../src/console/server.mjs";
 import { EnvOrchestrator } from "../src/env-orchestrator.mjs";
-import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
+import { initOpenSpecLocal, listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, fetchPrGraphql, formatPrReport, parsePrTarget } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff } from "../src/security-scan.mjs";
@@ -66,7 +66,7 @@ Usage:
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
     [--storage-state <site.auth.json>] [--require-api-calls] --out-dir <dir> [--headed]
-  pr-delivery openspec <list|validate|scaffold> [changeId] [--project <dir>] [--out <verify.mjs>] [--json]
+  pr-delivery openspec <list|validate|scaffold|init-local> [changeId] [--project <dir>] [--out <verify.mjs>] [--json]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
   pr-delivery security [--staged] [dir]
@@ -199,7 +199,28 @@ async function cmdOpenSpec(positional, flags) {
     return;
   }
 
-  throw new Error(`Unknown openspec subcommand '${sub}'. Expected: list | validate | scaffold`);
+  if (sub === "init-local") {
+    const res = initOpenSpecLocal(projectDir);
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(
+      res.alreadyInitialized
+        ? `[OK] OpenSpec already initialized at ${res.openspecDir}`
+        : `[OK] Initialized local-only OpenSpec at ${res.openspecDir} (--tools none)`
+    );
+    if (res.excludePath) {
+      console.log(
+        res.excludeAdded
+          ? `[OK] Added 'openspec/' to ${res.excludePath} (invisible to team, .gitignore untouched)`
+          : `[OK] 'openspec/' already excluded in ${res.excludePath}`
+      );
+    }
+    return;
+  }
+
+  throw new Error(`Unknown openspec subcommand '${sub}'. Expected: list | validate | scaffold | init-local`);
 }
 
 async function cmdScaffold(positional, flags) {

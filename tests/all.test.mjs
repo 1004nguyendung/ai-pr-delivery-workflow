@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig, redactConfigForClient, saveConfig, validateAndNormalizeConfig } from "../src/console/config-store.mjs";
 import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.mjs";
 import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.mjs";
-import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
+import { initOpenSpecLocal, listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, extractReviewThreads, parsePrTarget, parseRepo } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.mjs";
@@ -418,6 +418,17 @@ test("Real OpenSpec bridge: lists active change, passes strict CLI validation & 
     const sc = scaffoldFromOpenSpecChange(REPO_ROOT, "visual-evidence-board", out);
     assert.equal(sc.scenariosCount, 4);
     execFileSync("node", ["--check", out]);
+
+    // Verify local-only init creates openspec/, adds .git/info/exclude, leaves .gitignore & git status 100% clean
+    const repoTmp = path.join(tmp, "team-repo");
+    fs.mkdirSync(repoTmp, { recursive: true });
+    execFileSync("git", ["-C", repoTmp, "init", "-q"]);
+    const initRes = initOpenSpecLocal(repoTmp);
+    assert.equal(fs.existsSync(path.join(repoTmp, "openspec", "config.yaml")), true);
+    assert.equal(initRes.excludeAdded, true);
+    assert.equal(fs.existsSync(path.join(repoTmp, ".gitignore")), false);
+    const gitStatus = execFileSync("git", ["-C", repoTmp, "status", "--short"], { encoding: "utf-8" }).trim();
+    assert.equal(gitStatus, "");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

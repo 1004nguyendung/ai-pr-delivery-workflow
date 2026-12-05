@@ -63,7 +63,7 @@ Every implementation change (`task`, `epic`, and any non-trivial `bug` in an Ope
    - **If `openspec/` exists:**
      - Create/update `openspec/changes/<change-id>/` containing `proposal.md`, `design.md` (if architectural), `specs/<capability>/spec.md` (`ADDED`/`MODIFIED`/`REMOVED` requirements with `#### Scenario:` `WHEN`/`THEN`), and `tasks.md`.
      - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
-   - **If `openspec/` does NOT exist yet in target repo:** Explicitly report `OpenSpec: not initialized in <repo>` and either offer `npx openspec init` (for `task`/`epic`) OR proceed with an explicit inline `AC-1..AC-N` contract (never silently skip mentioning OpenSpec status).
+   - **If `openspec/` does NOT exist yet in target repo:** Explicitly report `OpenSpec: not initialized in <repo>` and offer `node <repo>/bin/pr-delivery.mjs openspec init-local --project .` (local-only via `.git/info/exclude`, zero team/PR impact) OR proceed with an explicit inline `AC-1..AC-N` contract.
 2. **Type-specific Checkpoint 1 deliverables:**
    - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Lens 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
    - **`task`:** Validated `openspec/changes/<change-id>/` (`proposal.md` + `specs/**/spec.md` + `tasks.md` passing `openspec validate --strict`) + real target topology.
