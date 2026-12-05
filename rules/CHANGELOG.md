@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.1.0` — 2026-12-05 (Real `@fission-ai/openspec` Integration + Executive Visual Evidence Board & Vibe-Code 4-Field Settings)
+- **Real OpenSpec Integration (`@fission-ai/openspec` v2.3.0 + `src/openspec-bridge.mjs`):**
+  - Added `pr-delivery openspec <list | validate | scaffold>` backed by real `openspec validate --strict --json --no-interactive`.
+  - Added real `openspec/` workspace (`openspec/changes/visual-evidence-board/`) validated in GitHub Actions CI.
+  - Added `/api/openspec` and `Validate --strict` directly in Console Tab 1 alongside a 5-step Vibe-Code workflow guide.
+- **Overhauled Visual Evidence Board (`src/visual-driver.mjs`, `src/console/public/`):**
+  - Driver now exports `evidence-meta.json` (AC captions, pass/fail status, exact `videoTimeSec` timestamps, and step `cues[]` timeline) and remuxes WebM with Playwright's bundled `ffmpeg` for smooth seeking.
+  - Console renders a poster-backed video player + clickable step timeline on the left, and full-width readable AC evidence cards (with description, PASS badge, `▶ Jump 0:05`, and Zoom lightbox) on the right.
+- **Vibe-Code Simplified Settings:** Reduced Tab 2 upfront form to 4 essential fields (`Profile Name`, `Mode`, `FE URL`, `BE URL`) with optional power-user fields cleanly collapsed inside `<details>`.
+
 ### `v2.0.1` — 2026-12-05 (Process-Group Teardown, Origin Audit Completeness, PR URL Support & `node:util` parseArgs)
 - **Fixed zombie process / port leak (`src/env-orchestrator.mjs`, `src/console/runner.mjs`):** Spawned services and jobs in dedicated process groups (`detached: true`) and terminated the full process tree (`process.kill(-pid, 'SIGTERM')`), preventing leaked `vite`/`gradle`/`node` grandchildren from holding ports.
 - **Fixed `auditNetworkOrigin()` (`src/env-orchestrator.mjs`, `src/visual-driver.mjs`):** Enforced origin checking in `fe-local-be-dev` mode (in addition to `fullstack-local`) and added `--require-api-calls` flag so zero-API runs fail explicitly when required.

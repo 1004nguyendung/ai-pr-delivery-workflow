@@ -8,6 +8,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { probeHttp } from "../env-orchestrator.mjs";
+import { listOpenSpecChanges } from "../openspec-bridge.mjs";
 import { parseUsageLog } from "../usage-log.mjs";
 import { defaultConfigPath, getActiveProfile, loadConfig, saveConfig } from "./config-store.mjs";
 import { JobRunner } from "./runner.mjs";
@@ -86,11 +87,17 @@ export function listEvidenceRuns(evidenceRoot) {
       if (npRaw) {
         try { networkProof = JSON.parse(npRaw); } catch { networkProof = null; }
       }
+      let meta = null;
+      const metaRaw = readOpt("evidence-meta.json");
+      if (metaRaw) {
+        try { meta = JSON.parse(metaRaw); } catch { meta = null; }
+      }
       return {
         runId: d.name,
         updatedAt: fs.statSync(dir).mtime.toISOString(),
         video: files.find((f) => f === "demo.mp4" || f === "demo.webm") || null,
         screenshots: files.filter((f) => f.endsWith(".png") || f.endsWith(".jpg")).sort(),
+        meta,
         networkProof,
         evidenceTableMd: readOpt("evidence-table.md"),
       };
@@ -138,6 +145,14 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
           beUrl ? probeHttp(beUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
         ]);
         return sendJson(res, 200, { checkedAt: new Date().toISOString(), fe: { url: feUrl, ...fe }, be: { url: beUrl, ...be } });
+      }
+
+      if (req.method === "GET" && pathname === "/api/openspec") {
+        const cfg = loadConfig(configPath);
+        const profile = getActiveProfile(cfg);
+        const explicit = url.searchParams.get("project");
+        const projectDir = explicit || (profile.feCwd && fs.existsSync(profile.feCwd) ? profile.feCwd : repoRoot);
+        return sendJson(res, 200, listOpenSpecChanges(projectDir));
       }
 
       if (req.method === "GET" && pathname === "/api/jobs") {

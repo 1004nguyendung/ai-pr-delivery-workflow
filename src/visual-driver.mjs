@@ -5,8 +5,27 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { auditNetworkOrigin, normalizeOrigin } from "./env-orchestrator.mjs";
+
+function findPlaywrightFfmpeg() {
+  const roots = [
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+  ];
+  for (const r of roots) {
+    if (!fs.existsSync(r)) continue;
+    for (const d of fs.readdirSync(r)) {
+      if (!d.startsWith("ffmpeg-")) continue;
+      for (const name of ["ffmpeg-mac", "ffmpeg-linux", "ffmpeg-win64.exe"]) {
+        const candidate = path.join(r, d, name);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
 
 export function formatSrtTime(ms) {
   const clamped = Math.max(0, Math.round(ms));
@@ -296,11 +315,12 @@ export class VisualVerifyDriver {
     await this.step(acId, caption, 280);
     await this.highlight(locator, boxLabel || `[${acId}] ${passed ? "✓" : "✗"}`);
     await this.page.waitForTimeout(280);
+    const videoTimeSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 100) / 10);
     const safeName = `${acId.replace(/[^A-Za-z0-9_-]+/g, "_")}.png`;
     const filePath = path.join(this.outDir, safeName);
     await this.page.screenshot({ path: filePath, fullPage: false });
-    this.captures.push({ acId, caption, passed, filePath, relativePath: safeName });
-    console.log(`[CAPTURE] ${acId} -> ${safeName}`);
+    this.captures.push({ acId, caption, passed, filePath, relativePath: safeName, videoTimeSec });
+    console.log(`[CAPTURE] ${acId} @ ${videoTimeSec}s -> ${safeName}`);
     return filePath;
   }
 
@@ -340,6 +360,7 @@ export class VisualVerifyDriver {
       finalVideoFile = "demo.webm";
 
       const targetMp4 = path.join(this.outDir, "demo.mp4");
+      let convertedMp4 = false;
       try {
         execFileSync(
           "ffmpeg",
@@ -347,10 +368,50 @@ export class VisualVerifyDriver {
           { stdio: "ignore" }
         );
         finalVideoFile = "demo.mp4";
+        convertedMp4 = true;
       } catch {
-        // Keep demo.webm gracefully when libx264 ffmpeg is unavailable
+        convertedMp4 = false;
+      }
+
+      // If MP4 transcode unavailable, remux WebM with Playwright's bundled ffmpeg to inject seek cues & duration
+      if (!convertedMp4 && fs.existsSync(targetWebm)) {
+        const pwFfmpeg = findPlaywrightFfmpeg();
+        if (pwFfmpeg) {
+          const remuxed = path.join(this.outDir, "demo.seekable.webm");
+          try {
+            execFileSync(pwFfmpeg, ["-y", "-i", targetWebm, "-c", "copy", remuxed], { stdio: "ignore" });
+            if (fs.existsSync(remuxed) && fs.statSync(remuxed).size > 0) {
+              fs.renameSync(remuxed, targetWebm);
+            }
+          } catch {
+            if (fs.existsSync(remuxed)) fs.unlinkSync(remuxed);
+          }
+        }
       }
     }
+
+    const durationSec = Math.round(((Date.now() - this.startedAt) / 1000) * 10) / 10;
+    const evidenceMeta = {
+      title: this.title,
+      generatedAt: new Date().toISOString(),
+      videoFile: finalVideoFile,
+      durationSec,
+      captures: this.captures.map(({ acId, caption, passed, relativePath, videoTimeSec }) => ({
+        acId,
+        caption,
+        passed,
+        relativePath,
+        videoTimeSec,
+      })),
+      cues: this.cues.map((c, idx) => ({
+        index: idx + 1,
+        startSec: Math.round((c.startMs / 1000) * 10) / 10,
+        endSec: Math.round((Math.max(c.endMs ?? c.startMs + 400, c.startMs + 400) / 1000) * 10) / 10,
+        text: c.text,
+      })),
+    };
+    const metaPath = path.join(this.outDir, "evidence-meta.json");
+    fs.writeFileSync(metaPath, JSON.stringify(evidenceMeta, null, 2), "utf-8");
 
     const networkProofPath = path.join(this.outDir, "network-proof.json");
     fs.writeFileSync(
@@ -398,6 +459,7 @@ export class VisualVerifyDriver {
       videoPath: finalVideoFile ? path.join(this.outDir, finalVideoFile) : null,
       srtPath,
       tablePath,
+      metaPath,
       networkProofPath,
       networkAudit,
       captures: this.captures,

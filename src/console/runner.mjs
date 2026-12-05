@@ -12,6 +12,7 @@ import { parsePrTarget } from "../pr-intake.mjs";
 
 const ACTION_MILESTONES = {
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
+  "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
   "run-tests": ["Execute Unified Test Suite", "Verify All Pass"],
   "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
@@ -110,6 +111,22 @@ export class JobRunner {
       const args = [cli, "intake", `${owner}/${name}`, String(prNumber)];
       if (params.strict) args.push("--strict");
       return { cmd: "node", args, cwd: this.repoRoot, env, label: `PR Intake ${owner}/${name}#${prNumber}`, evidenceRunId: null };
+    }
+
+    if (action === "openspec-validate") {
+      const explicitDir = String(params.projectDir || profile.feCwd || "").trim();
+      const targetDir = explicitDir && fs.existsSync(explicitDir) ? explicitDir : this.repoRoot;
+      const args = [cli, "openspec", "validate"];
+      if (params.changeId) args.push(String(params.changeId));
+      args.push("--project", targetDir);
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `OpenSpec Validate (${params.changeId || "all"})`,
+        evidenceRunId: null,
+      };
     }
 
     if (action === "security-scan") {

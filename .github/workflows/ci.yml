@@ -31,5 +31,8 @@ jobs:
       - name: Run unified test suite
         run: npm test
 
+      - name: Run OpenSpec strict validation
+        run: node bin/pr-delivery.mjs openspec validate
+
       - name: Run security hygiene scan
         run: npm run security

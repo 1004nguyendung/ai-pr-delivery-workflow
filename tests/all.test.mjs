@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig, saveConfig, validateAndNormalizeConfig } from "../src/console/config-store.mjs";
 import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.mjs";
 import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.mjs";
+import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, extractReviewThreads, parsePrTarget, parseRepo } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.mjs";
@@ -360,6 +361,28 @@ test("Regression: CLI parseArgs handles negative numbers and rejects invalid sec
     assert.match((await badScan.json()).error, /does not exist/);
   } finally {
     await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Real OpenSpec bridge: lists active change, passes strict CLI validation & scaffolds Playwright script", () => {
+  const info = listOpenSpecChanges(REPO_ROOT);
+  assert.equal(info.initialized, true);
+  const change = info.changes.find((c) => c.id === "visual-evidence-board");
+  assert.ok(change, "Expected visual-evidence-board change in openspec/changes/");
+  assert.equal(change.scenariosCount, 4);
+  assert.equal(change.tasks.total, 5);
+
+  const val = validateOpenSpec(REPO_ROOT, "visual-evidence-board");
+  assert.equal(val.passed, true, `openspec validate failed: ${val.raw}`);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "os-scaffold-"));
+  const out = path.join(tmp, "verify-board.mjs");
+  try {
+    const sc = scaffoldFromOpenSpecChange(REPO_ROOT, "visual-evidence-board", out);
+    assert.equal(sc.scenariosCount, 4);
+    execFileSync("node", ["--check", out]);
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

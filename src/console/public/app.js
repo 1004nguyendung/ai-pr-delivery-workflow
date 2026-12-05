@@ -5,9 +5,17 @@ const state = {
   eventSource: null,
   evidenceRuns: [],
   usageRows: [],
+  openspec: null,
 };
 
 const $ = (id) => document.getElementById(id);
+
+function fmtSec(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const rem = Math.floor(s % 60);
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
 
 function showToast(message, isError = false) {
   const el = $("toast");
@@ -150,14 +158,17 @@ async function persistConfig(msg = "Saved realtime config!") {
 
 $("header-profile-select").addEventListener("change", async (e) => {
   state.config.activeProfileId = e.target.value;
-  await persistConfig(`Switched active profile -> ${getActiveProfile().name}`);
+  await persistConfig(`Switched profile -> ${getActiveProfile().name}`);
   pingHealth();
+  loadOpenSpec();
 });
 
 $("btn-save-config").addEventListener("click", async () => {
   try {
     collectFormIntoConfig();
     await persistConfig("Environment settings saved & hot-reloaded!");
+    pingHealth();
+    loadOpenSpec();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -167,13 +178,12 @@ $("btn-new-profile").addEventListener("click", async () => {
   const idx = state.config.profiles.length + 1;
   const id = `project-${idx}`;
   state.config.profiles.push({
-    id, name: `Project ${idx}`, repo: "", envMode: "fullstack-local",
-    feUrl: "http://localhost:5173", beUrl: "http://localhost:8080",
-    feHealthUrl: "", beHealthUrl: "", feCmd: "", feCwd: "", beCmd: "", beCwd: "",
-    verifyScript: "", storageState: "",
+    id, name: `Project ${idx}`, repo: "", envMode: "fe-local-be-dev",
+    feUrl: "", beUrl: "", feHealthUrl: "", beHealthUrl: "",
+    feCmd: "", feCwd: "", beCmd: "", beCwd: "", verifyScript: "", storageState: "",
   });
   state.config.activeProfileId = id;
-  await persistConfig("Created new project profile!");
+  await persistConfig("Created new profile!");
 });
 
 $("btn-delete-profile").addEventListener("click", async () => {
@@ -184,12 +194,54 @@ $("btn-delete-profile").addEventListener("click", async () => {
   await persistConfig(`Deleted profile '${active.name}'`);
 });
 
+// OpenSpec Workspace Loader
+async function loadOpenSpec() {
+  const box = $("openspec-summary");
+  const sel = $("openspec-change-select");
+  try {
+    const data = await api("/api/openspec");
+    state.openspec = data;
+    sel.innerHTML = "";
+    if (!data.initialized) {
+      box.textContent = `No openspec/ folder in ${data.projectDir}. Run 'npx openspec init' to enable Spec-Driven Development.`;
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "(not initialized)";
+      sel.appendChild(opt);
+      return;
+    }
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All active changes";
+    sel.appendChild(allOpt);
+    for (const c of data.changes) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = `${c.id} (${c.tasks.done}/${c.tasks.total} tasks · ${c.scenariosCount} ACs)`;
+      sel.appendChild(opt);
+    }
+    if (data.changes.length === 0) {
+      box.textContent = `OpenSpec active (${data.mainSpecsCount} main specs) — no open changes.`;
+    } else {
+      const first = data.changes[0];
+      box.textContent = `Active: ${first.id} — Tasks ${first.tasks.done}/${first.tasks.total} (${first.tasks.pct}%) · ${first.scenariosCount} Scenarios`;
+    }
+  } catch (err) {
+    box.textContent = `OpenSpec check error: ${err.message}`;
+  }
+}
+
+$("btn-refresh-openspec").addEventListener("click", loadOpenSpec);
+$("btn-run-openspec").addEventListener("click", () => {
+  triggerAction("openspec-validate", { changeId: $("openspec-change-select").value });
+});
+
 // Health Check
 function setPill(el, label, res) {
   if (!res.url) {
     el.className = "pill pill-muted";
     el.textContent = `${label}: NOT SET`;
-    el.title = "Configure URL in Realtime Env & Profiles tab";
+    el.title = "Configure URL in Realtime Env tab";
     return;
   }
   el.className = "pill " + (res.ok ? "pill-ok" : "pill-fail");
@@ -215,8 +267,7 @@ $("btn-ping-health").addEventListener("click", pingHealth);
 function renderMilestones(job) {
   const ol = $("milestone-stepper");
   ol.innerHTML = "";
-  const list = job.milestones || [];
-  list.forEach((label, idx) => {
+  (job.milestones || []).forEach((label, idx) => {
     const li = document.createElement("li");
     li.className = "ms-item";
     if (job.status === "passed" || idx < job.completedSteps) {
@@ -281,10 +332,7 @@ function appendLogLine(entry) {
 function attachToJob(jobId) {
   state.activeJobId = jobId;
   renderJobsList();
-  if (state.eventSource) {
-    state.eventSource.close();
-    state.eventSource = null;
-  }
+  if (state.eventSource) { state.eventSource.close(); state.eventSource = null; }
   let currentJob = null;
   const es = new EventSource(`/api/jobs/${jobId}/stream`);
   state.eventSource = es;
@@ -313,7 +361,7 @@ function attachToJob(jobId) {
     state.eventSource = null;
     await refreshJobs();
     if (currentJob.evidenceRunId && currentJob.status === "passed") {
-      showToast("Verification passed! Click 'Open Evidence' to inspect video & screenshots.");
+      showToast("Verification passed! Click 'Open Visual Board' to inspect video & AC cards.");
     }
   });
 }
@@ -354,13 +402,45 @@ $("btn-open-job-evidence").addEventListener("click", async (e) => {
   await loadEvidence(runId);
 });
 
-// Evidence Viewer
+// Executive Visual Evidence Board
+function seekVideoTo(seconds) {
+  const video = $("evidence-video");
+  if (!video || video.hidden) return;
+  const target = Math.max(0, Number(seconds) || 0);
+  const doSeek = () => {
+    try { video.currentTime = target; } catch {}
+    video.play().catch(() => {});
+  };
+  if (video.readyState >= 1) doSeek();
+  else video.addEventListener("loadedmetadata", doSeek, { once: true });
+}
+
+function buildCapturesList(run) {
+  if (run.meta?.captures?.length) return run.meta.captures;
+  // Graceful fallback for older runs without evidence-meta.json
+  return run.screenshots.map((f) => ({
+    acId: f.replace(/\.(png|jpg)$/i, ""),
+    caption: `Verified screenshot artifact (${f})`,
+    passed: true,
+    relativePath: f,
+    videoTimeSec: null,
+  }));
+}
+
 function renderSelectedEvidence(runId) {
   const run = state.evidenceRuns.find((r) => r.runId === runId) || state.evidenceRuns[0];
   if (!run) { $("evidence-empty").hidden = false; $("evidence-content").hidden = true; return; }
   $("evidence-empty").hidden = true;
   $("evidence-content").hidden = false;
 
+  const captures = buildCapturesList(run);
+  const passedCount = captures.filter((c) => c.passed).length;
+  $("evidence-run-title").textContent = run.meta?.title || `Visual Evidence Board — ${run.runId}`;
+  $("ac-pass-pill").textContent = `${passedCount} / ${captures.length} PASS`;
+  $("ac-pass-pill").className = "pill " + (passedCount === captures.length ? "pill-ok" : "pill-fail");
+  $("video-duration-pill").textContent = run.meta?.durationSec ? `${run.meta.durationSec}s` : "Recorded";
+
+  // Top Proof Strip
   const banner = $("env-proof-banner");
   banner.innerHTML = "";
   const env = run.networkProof?.environment;
@@ -379,11 +459,20 @@ function renderSelectedEvidence(runId) {
       banner.appendChild(span);
     }
   } else {
-    banner.textContent = `Run ID: ${run.runId}`;
+    const span = document.createElement("span");
+    span.className = "pill pill-muted";
+    span.textContent = `Run: ${run.runId}`;
+    banner.appendChild(span);
   }
 
+  // Video Player with crisp AC-1 poster (eliminates black box / spinner flash)
   const video = $("evidence-video");
   if (run.video) {
+    if (captures[0]?.relativePath) {
+      video.poster = `/api/evidence-file?run=${encodeURIComponent(run.runId)}&file=${encodeURIComponent(captures[0].relativePath)}`;
+    } else {
+      video.removeAttribute("poster");
+    }
     video.src = `/api/evidence-file?run=${encodeURIComponent(run.runId)}&file=${encodeURIComponent(run.video)}`;
     video.hidden = false;
   } else {
@@ -391,28 +480,98 @@ function renderSelectedEvidence(runId) {
     video.hidden = true;
   }
 
-  const gallery = $("screenshot-gallery");
-  gallery.innerHTML = "";
-  for (const shot of run.screenshots) {
-    const url = `/api/evidence-file?run=${encodeURIComponent(run.runId)}&file=${encodeURIComponent(shot)}`;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "shot-card";
-    const img = document.createElement("img");
-    img.src = url;
-    img.alt = shot;
-    img.loading = "lazy";
-    const label = document.createElement("span");
-    label.textContent = shot;
-    btn.append(img, label);
-    btn.addEventListener("click", () => {
-      $("lightbox-title").textContent = `${run.runId} / ${shot}`;
-      $("lightbox-img").src = url;
-      lightbox.showModal();
-    });
-    gallery.appendChild(btn);
+  // Clickable Step Timeline
+  const tl = $("cue-timeline");
+  tl.innerHTML = "";
+  const cues = run.meta?.cues || [];
+  if (cues.length === 0) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "Run a new verification to populate interactive step timeline timestamps.";
+    tl.appendChild(li);
+  } else {
+    for (const cue of cues) {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cue-btn";
+      const tm = document.createElement("span");
+      tm.className = "cue-time";
+      tm.textContent = fmtSec(cue.startSec);
+      const tx = document.createElement("span");
+      tx.textContent = cue.text;
+      btn.append(tm, tx);
+      btn.addEventListener("click", () => seekVideoTo(cue.startSec));
+      li.appendChild(btn);
+      tl.appendChild(li);
+    }
   }
 
+  // Full-Width Readable AC Evidence Cards
+  const cards = $("ac-cards-list");
+  cards.innerHTML = "";
+  for (const cap of captures) {
+    const imgUrl = `/api/evidence-file?run=${encodeURIComponent(run.runId)}&file=${encodeURIComponent(cap.relativePath)}`;
+    const card = document.createElement("article");
+    card.className = "ac-card";
+
+    const head = document.createElement("div");
+    head.className = "ac-card-head";
+
+    const badges = document.createElement("div");
+    badges.className = "ac-card-badges";
+    const idPill = document.createElement("span");
+    idPill.className = "pill pill-run";
+    idPill.textContent = cap.acId;
+    const stPill = document.createElement("span");
+    stPill.className = "pill " + (cap.passed ? "pill-ok" : "pill-fail");
+    stPill.textContent = cap.passed ? "✓ PASS" : "✗ FAIL";
+    badges.append(idPill, stPill);
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    if (cap.videoTimeSec !== null && cap.videoTimeSec !== undefined && run.video) {
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "btn btn-secondary btn-sm";
+      jumpBtn.textContent = `▶ Jump ${fmtSec(cap.videoTimeSec)}`;
+      jumpBtn.addEventListener("click", () => seekVideoTo(cap.videoTimeSec));
+      actions.appendChild(jumpBtn);
+    }
+    const zoomBtn = document.createElement("button");
+    zoomBtn.type = "button";
+    zoomBtn.className = "btn btn-secondary btn-sm";
+    zoomBtn.textContent = "Zoom";
+    const openZoom = () => {
+      $("lightbox-title").textContent = `${cap.acId} — ${cap.passed ? "PASS" : "FAIL"}`;
+      $("lightbox-caption").textContent = cap.caption;
+      $("lightbox-img").src = imgUrl;
+      lightbox.showModal();
+    };
+    zoomBtn.addEventListener("click", openZoom);
+    actions.appendChild(zoomBtn);
+
+    head.append(badges, actions);
+
+    const desc = document.createElement("p");
+    desc.className = "ac-card-caption";
+    desc.textContent = cap.caption;
+
+    const imgBtn = document.createElement("button");
+    imgBtn.type = "button";
+    imgBtn.className = "ac-card-img-btn";
+    const img = document.createElement("img");
+    img.src = imgUrl;
+    img.alt = `${cap.acId}: ${cap.caption}`;
+    img.loading = "lazy";
+    imgBtn.appendChild(img);
+    imgBtn.addEventListener("click", openZoom);
+
+    card.append(head, desc, imgBtn);
+    cards.appendChild(card);
+  }
+
+  // Network Proof API Table
   const ntbody = $("network-tbody");
   ntbody.innerHTML = "";
   const calls = run.networkProof?.apiCalls || [];
@@ -438,14 +597,14 @@ function renderSelectedEvidence(runId) {
 async function loadEvidence(preferredRunId = null) {
   try {
     const data = await api("/api/evidence");
-    $("evidence-root-label").textContent = data.evidenceRoot;
     state.evidenceRuns = data.runs;
     const sel = $("evidence-run-select");
     sel.innerHTML = "";
     for (const r of state.evidenceRuns) {
       const opt = document.createElement("option");
       opt.value = r.runId;
-      opt.textContent = `${r.runId} (${r.screenshots.length} shots${r.video ? " + video" : ""})`;
+      const n = r.meta?.captures?.length ?? r.screenshots.length;
+      opt.textContent = `${r.runId} (${n} ACs${r.video ? " + video" : ""})`;
       sel.appendChild(opt);
     }
     const chosen = preferredRunId || state.evidenceRuns[0]?.runId;
@@ -519,7 +678,7 @@ $("btn-refresh-logs").addEventListener("click", loadUsageLogs);
 (async function boot() {
   try {
     await loadConfig();
-    await refreshJobs();
+    await Promise.all([refreshJobs(), loadOpenSpec()]);
     pingHealth();
   } catch (err) {
     showToast(`Console init error: ${err.message}`, true);

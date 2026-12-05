@@ -12,6 +12,7 @@ import { parseArgs } from "node:util";
 
 import { startConsoleServer } from "../src/console/server.mjs";
 import { EnvOrchestrator } from "../src/env-orchestrator.mjs";
+import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, fetchPrGraphql, formatPrReport, parsePrTarget } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff } from "../src/security-scan.mjs";
@@ -39,6 +40,7 @@ const CLI_OPTIONS = {
   "storage-state": { type: "string" },
   "out-dir": { type: "string" },
   out: { type: "string" },
+  project: { type: "string" },
   port: { type: "string" },
   "log-file": { type: "string" },
   task: { type: "string" },
@@ -60,6 +62,7 @@ Usage:
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
     [--storage-state <site.auth.json>] [--require-api-calls] --out-dir <dir> [--headed]
+  pr-delivery openspec <list|validate|scaffold> [changeId] [--project <dir>] [--out <verify.mjs>] [--json]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
   pr-delivery security [--staged] [dir]
@@ -127,6 +130,57 @@ async function cmdLog(flags) {
     logFile
   );
   console.log(`[LOGGED] ${res.timestamp} | ${flags.task} | STATUS=${String(flags.status || "PASS").toUpperCase()} -> ${res.logFile}`);
+}
+
+async function cmdOpenSpec(positional, flags) {
+  const sub = positional[0] || "list";
+  const changeId = positional[1] || null;
+  const projectDir = flags.project || process.cwd();
+
+  if (sub === "list") {
+    const info = listOpenSpecChanges(projectDir);
+    if (flags.json) {
+      console.log(JSON.stringify(info, null, 2));
+      return;
+    }
+    if (!info.initialized) {
+      console.log(`[INFO] No openspec/ directory found in ${info.projectDir}. Run 'npx openspec init'.`);
+      return;
+    }
+    console.log(`OpenSpec Workspace: ${info.projectDir} (Main specs: ${info.mainSpecsCount})`);
+    if (info.changes.length === 0) {
+      console.log("  No active changes in openspec/changes/.");
+      return;
+    }
+    for (const c of info.changes) {
+      console.log(`  - ${c.id}: ${c.summary} | Tasks: ${c.tasks.done}/${c.tasks.total} (${c.tasks.pct}%) | Scenarios: ${c.scenariosCount}`);
+    }
+    return;
+  }
+
+  if (sub === "validate") {
+    console.log(`[PHASE] Running openspec validate --strict (${changeId || "all"})`);
+    const res = validateOpenSpec(projectDir, changeId);
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(res.raw || (res.passed ? "[PASS] OpenSpec strict validation passed." : "[FAIL] OpenSpec validation failed."));
+    }
+    if (!res.passed) process.exit(res.exitCode || 1);
+    console.log("[PASS] OpenSpec strict validation passed.");
+    return;
+  }
+
+  if (sub === "scaffold") {
+    if (!changeId || !flags.out) {
+      throw new Error("Usage: pr-delivery openspec scaffold <changeId> --out <verify.mjs> [--project <dir>]");
+    }
+    const res = scaffoldFromOpenSpecChange(projectDir, changeId, flags.out);
+    console.log(`[OK] Scaffolded ${res.scenariosCount} scenario(s) from OpenSpec change '${res.changeId}' -> ${res.outPath}`);
+    return;
+  }
+
+  throw new Error(`Unknown openspec subcommand '${sub}'. Expected: list | validate | scaffold`);
 }
 
 async function cmdScaffold(positional, flags) {
@@ -245,6 +299,7 @@ async function main() {
   }
 
   if (cmd === "intake") return cmdIntake(rest, flags);
+  if (cmd === "openspec") return cmdOpenSpec(rest, flags);
   if (cmd === "security") return cmdSecurity(rest, flags);
   if (cmd === "log") return cmdLog(flags);
   if (cmd === "scaffold") return cmdScaffold(rest, flags);

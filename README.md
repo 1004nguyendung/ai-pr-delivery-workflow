@@ -72,7 +72,8 @@ npm run console
 | Mục đích | Lệnh chạy |
 | :--- | :--- |
 | Mở Web Console (đổi env realtime, xem log/video/ảnh) | `npm run console` *(hoặc `node bin/pr-delivery.mjs console`)* |
-| Audit 1 PR GitHub (GraphQL threads, CI, conflict, AC, ảnh FE) | `node bin/pr-delivery.mjs intake <owner/repo> <pr_number> --strict` |
+| Kiểm tra & validate OpenSpec change (`@fission-ai/openspec`) | `node bin/pr-delivery.mjs openspec list` · `openspec validate [id]` · `openspec scaffold <id> --out <file>` |
+| Audit 1 PR GitHub (hỗ trợ dán thẳng URL PR) | `node bin/pr-delivery.mjs intake <PR_URL> --strict` |
 | Lưu phiên đăng nhập 1 lần cho domain có login | `node bin/pr-delivery.mjs auth-save --url https://<domain>/login --out /tmp/dev.auth.json` |
 | Sinh khung kịch bản verify từ OpenSpec `spec.md` | `node bin/pr-delivery.mjs scaffold <spec.md> --out /tmp/verify.mjs` |
 | Chạy quay video + chụp ảnh AC trên môi trường thật | `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <mode> ...` |

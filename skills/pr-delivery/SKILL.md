@@ -23,8 +23,11 @@ Read the applicable rule files before executing each step.
 
 ## Execution Protocol (5 Steps + 2 Mandatory Checkpoints)
 
-### Step 1 — Intake, AC Extraction & Review Triage *(Read-Only)*
-1. Fetch PR/branch context by running `node bin/pr-delivery.mjs intake <owner/repo> <pr_number>` (uses GitHub GraphQL `reviewThreads` + CI `statusCheckRollup`) plus `gh pr diff`.
+### Step 1 — Intake, OpenSpec Contract & Review Triage *(Read-Only)*
+1. **If building a new feature/task/bug in an OpenSpec-enabled repo** (check `node bin/pr-delivery.mjs openspec list --project .`):
+   - Inspect/create `openspec/changes/<change-id>/` (`proposal.md`, `design.md`, `specs/**/spec.md`, `tasks.md`) via OpenSpec (`npx openspec`).
+   - Run `node bin/pr-delivery.mjs openspec validate <change-id>` (`openspec validate --strict`) to lock the spec before coding.
+2. **If auditing/fixing an existing PR:** Run `node bin/pr-delivery.mjs intake <PR_URL>` (uses GitHub GraphQL `reviewThreads` + CI `statusCheckRollup`) plus `gh pr diff`.
    - Always respect **R3.1 (PR State Guard)**: check `state` (`OPEN` vs `MERGED`) before triggering Conflict Branch 2.
 2. Extract Acceptance Criteria (`AC-1..AC-N`).
    - **Exception Branch 1:** If AC is missing or ambiguous, draft proposed testable ACs and halt for confirmation.
@@ -47,7 +50,9 @@ Read the applicable rule files before executing each step.
    - **Lens 3 (`Invariants & Property Test`):** List 2–5 implicit invariants, hunt counterexamples (null/boundary/concurrency/enum/limit), and verify regression/property test coverage.
 3. Run **AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic PR:** Collect sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
-   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. captured against the **real target environment** via `node bin/pr-delivery.mjs verify` (video with smooth cursor + typing + subtitles + auto DOM-boxed `[AC-x].png` + `network-proof.json` + `evidence-table.md`).
+   - **FE PR:** Verify every UI `AC-x` has an **annotated screenshot** boxing `[AC-1]`, `[AC-2]`, etc. captured against the **real target environment**:
+     - If an OpenSpec change exists, scaffold straight from `openspec/changes/<change-id>/specs/` via `node bin/pr-delivery.mjs openspec scaffold <change-id> --out /tmp/verify.mjs`.
+     - Run `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> ...` (video with smooth cursor + typing + subtitles + auto DOM-boxed `[AC-x].png` + `evidence-meta.json` + `network-proof.json` + `evidence-table.md`).
 4. Run security scan (`node bin/pr-delivery.mjs security --staged .`).
 5. **Exception Handling:**
    - **Exception Branch 3 (Verify/Security Fail or Counterexample Found):** Halt immediately, report exact failing step & error output, record `STATUS=FAIL` via `node bin/pr-delivery.mjs log`, retry fix at most **2 times** within scope, then escalate to human.
@@ -59,6 +64,7 @@ Read the applicable rule files before executing each step.
 2. Commit with approved Conventional Commit message and push.
 3. Update PR description with the **AC Verification & Evidence Table** (E3).
 4. Post replies to every handled GitHub review thread (both `FIX` with commit reference and `REFUTE` with technical evidence).
+5. If an OpenSpec change was completed and verified, archive it (`npx openspec archive <change-id>`) so delta specs merge into `openspec/specs/`.
 
 ### Step 5 — Automated Usage Logging
 Run `node bin/pr-delivery.mjs log --task ... --type ... --status ...` to append a structured run record (timestamp, sanitized task ref, mode, duration, automated steps count, status, error note).
