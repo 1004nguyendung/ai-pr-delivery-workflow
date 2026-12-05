@@ -323,12 +323,21 @@ test("Regression: EnvOrchestrator teardown kills grandchild processes in process
 });
 
 test("Regression: CLI parseArgs handles negative numbers and rejects invalid security-scan dir explicitly", async () => {
+  // POSIX `--opt=-5` passes -5 cleanly to validateLogEntry
+  assert.throws(
+    () =>
+      execFileSync("node", [CLI, "log", "--task", "PR-1", "--duration-min=-5"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    /must be numbers >= 0/
+  );
+  // Ambiguous `--opt -5` fails loudly instead of silently misparsing
   assert.throws(
     () =>
       execFileSync("node", [CLI, "log", "--task", "PR-1", "--duration-min", "-5"], {
         stdio: ["ignore", "pipe", "pipe"],
       }),
-    /must be numbers >= 0/
+    /ambiguous/
   );
 
   // Also verify Console server returns 400 instead of silently falling back on nonexistent targetDir
