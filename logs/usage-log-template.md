@@ -1,6 +1,6 @@
 # Usage Log Template (Sanitized Public Reference)
 
-> **Security Policy:** Real company PR/Ticket URLs and internal project logs are stored inside company-authorized tools (Google Drive / Wiki / Org GitHub) with access granted only to the evaluation council. This file shows the exact schema written by `scripts/log-run.sh`.
+> **Security Policy:** Real company PR/Ticket URLs and internal project logs are stored inside company-authorized tools (Google Drive / Wiki / Org GitHub) with access granted only to the evaluation council. This file shows the exact schema written by `node bin/pr-delivery.mjs log`.
 
 | Timestamp | Task / PR Ref | Type | Mode | Baseline (min) | Actual (min) | Auto Steps | Status | Notes |
 | :--- | :--- | :-: | :--- | :-: | :-: | :-: | :-: | :--- |
