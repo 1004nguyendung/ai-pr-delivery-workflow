@@ -1,9 +1,9 @@
-# Adversarial Self-Review Rules (3 Engineering Lenses)
+# Adversarial Self-Review Rules (4 Engineering Guards)
 
-- **Version:** `v1.1.0`
+- **Version:** `v2.2.0`
 - **Loaded At:** Step 3 (Self-Review & Verify Gate) — and on-demand via `--deep-audit`
 
-> **Purpose:** Prevent "it compiles so ship it" complacency by forcing the AI to attack its own code from three extreme engineering angles before Checkpoint 2.
+> **Purpose:** Prevent "it compiles so ship it" complacency by forcing the AI to stress-test its own diff against **4 strict engineering rules** before Checkpoint 2.
 
 ---
 
@@ -16,7 +16,7 @@
 
 ---
 
-## Lens 1 — "Make This 100x Faster" (Performance & Bottleneck Guard)
+## Rule 1 — "Make This 100x Faster" (Performance & Bottleneck Guard)
 Inspect every hot path introduced or modified in the diff and answer:
 1. **Database / API / I/O:** Any N+1 query, sequential awaits that can run concurrently, missing pagination/limit, redundant network fetch, or over-fetched payload?
 2. **Algorithmic complexity:** Any nested loop (`O(n^2)`+) over unbounded lists, repeated sorting/filtering inside render loops, or unnecessary deep cloning?
@@ -25,7 +25,7 @@ Inspect every hot path introduced or modified in the diff and answer:
 
 ---
 
-## Lens 2 — "Delete Half the Codebase Without Breaking Anything" (Minimalism & Dead-Code Guard)
+## Rule 2 — "Delete Half the Codebase Without Breaking Anything" (Minimalism & Dead-Code Guard)
 Attack the PR diff for bloat and AI over-engineering:
 1. **Dead / redundant code:** Unused variables, unreachable branches, duplicate helpers already existing in shared utils, redundant defensive wrappers that obscure real errors.
 2. **Premature abstraction:** Single-use wrappers, overly generic factories, unnecessary intermediate DTOs/state mirrors, or speculative config flags not required by any AC.
@@ -34,14 +34,20 @@ Attack the PR diff for bloat and AI over-engineering:
 
 ---
 
-## Lens 3 — "Turn Every Bug Into a Property Test, Find All Implicit Invariants, Formally Prove Them or Find Counterexamples" (Invariant & Counterexample Guard)
-Mandatory for **every bug fix PR** and **every PR touching business logic, permissions, state transitions, validation, limits, or money/quota math**:
-1. **List Implicit Invariants:** Write down 2–5 properties that **must always hold** regardless of input ordering, retries, or edge cases (e.g., *idempotency*, *monotonic limits*, *enum exhaustiveness*, *no cross-tenant leakage*, *atomic rollback on version conflict*, *non-negative balances*).
+## Rule 3 — "Turn Every Bug Into a Property Test" (Regression & Property-Test Lock)
+Mandatory for **every bug fix** and any PR touching parsing, validation, formatting, state transitions, or quota/money math:
+1. **Reproduce before fixing:** Write a test that reproduces the exact failure class and confirm it **FAILS before the fix** and **PASSES after**.
+2. **Generalize to a property test:** Instead of testing only 1 hardcoded example, assert the underlying invariant across a wide sweep of generated/randomized inputs (e.g. 100–200 combinations of states, delimiters, Unicode, boundary numbers, nulls).
+3. **Action:** Refuse to advance past Step 3 if a bug fix has zero automated test locking it down.
+
+---
+
+## Rule 4 — "Find All Implicit Invariants & Hunt Counterexamples" (Logic & Boundary Audit)
+Mandatory for **every task, feature, and bug fix** touching business logic, permissions, limits, state machines, or cross-stack contracts:
+1. **List Implicit Invariants:** Write down 2–5 properties that **must always hold** regardless of input ordering, retries, or edge cases (e.g. *idempotency*, *monotonic limits*, *enum exhaustiveness*, *no cross-tenant leakage*, *atomic rollback*, *non-negative balances*).
 2. **Hunt Counterexamples:** Actively try to break the implementation with adversarial inputs:
-   - Empty / null / undefined / whitespace / boundary values (`0`, `-1`, `max`, `max+1`)
+   - Empty / `null` / `undefined` / whitespace / boundary values (`0`, `-1`, `max`, `max+1`)
    - Duplicate entries, out-of-order updates, concurrent edits / race conditions, stale state
    - Invalid enum values, mismatched BE/FE status codes, partial failures
-   - **Cross-stack & No-op Sync Guard:** Verify BE↔FE enum/badge/limit mappings stay 100% aligned, and verify no-op field edits do not enqueue unnecessary external/third-party sync jobs.
-3. **Lock With Tests:**
-   - Every bug fixed **must** gain a regression test or property-based test that **fails before the fix and passes after**.
-   - If a counterexample breaks an invariant → **halt Checkpoint 2 (Branch 3)**, fix the root cause, and encode the counterexample as a permanent test case.
+   - **Cross-stack & No-op Sync Guard:** Verify BE↔FE enum/badge/limit mappings stay 100% aligned, and verify no-op edits do not enqueue unnecessary external sync jobs.
+3. **Action:** If a counterexample breaks an invariant → **halt Checkpoint 2 (Branch 3)**, fix the root cause, and encode the counterexample as a permanent test case under Rule 3.

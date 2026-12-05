@@ -86,10 +86,11 @@ Every implementation change (`task`, `epic`, and any non-trivial `bug` in an Ope
 ## Step 3 — OpenSpec Verify, 3 Adversarial Lenses & Real-Environment AC Evidence Gate
 1. Run project checks (`typecheck`, `lint`, `test` — auto-detect from `package.json`, `Makefile`, `pom.xml`, `build.gradle`, `pyproject.toml`).
 2. If an OpenSpec change is active, re-run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** and verify every `tasks.md` item is `[x]` and every `#### Scenario:` in `specs/**/spec.md` is covered.
-3. Execute **3 Adversarial Lenses** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
-   - **Lens 1 (`100x faster`):** Hot-path bottlenecks in diff (N+1, O(n²), redundant API fetch/re-render).
-   - **Lens 2 (`Delete half`):** Remove dead code, redundant helpers, or over-engineered wrappers added in diff.
-   - **Lens 3 (`Invariants & Property Test`):** List 2–5 implicit invariants, hunt boundary/null/concurrency counterexamples, verify regression test coverage.
+3. Execute **4 Adversarial Self-Review Rules** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
+   - **Rule 1 (`100x faster`):** Hot-path bottlenecks in diff (N+1, O(n²), redundant API fetch/re-render).
+   - **Rule 2 (`Delete half`):** Remove dead code, redundant helpers, or over-engineered wrappers added in diff.
+   - **Rule 3 (`Bug -> Property Test`):** Lock every bug fix with a reproducing test (FAIL before fix → PASS after) generalized into a property test across boundary/randomized inputs.
+   - **Rule 4 (`Implicit Invariants & Counterexamples`):** List 2–5 implicit invariants, hunt null/boundary/concurrency/BE-FE mismatch counterexamples, and halt via Branch 3 if any invariant breaks.
 4. Run **1-to-1 AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic:** Sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
    - **FE / Fullstack:** Verify against the **real running environment** (never mock HTML):
