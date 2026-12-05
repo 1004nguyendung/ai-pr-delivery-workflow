@@ -12,6 +12,15 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.2.0` — 2026-12-05 (Mandatory Phase 0 Q&A Gate, 1-Word Shorthand Triggers, Backlog Ticket CLI & Local-Only OpenSpec)
+- **Trigger:** Real-world usage revealed repetitive boilerplate prompting across dozens of bugs/tasks/epics, third-party CDN/analytics requests causing false-positive backend origin blocks on live SPAs, and team reluctance to commit `openspec/` dotfiles into shared repositories.
+- **Changes:**
+  - Added **Mandatory Phase 0 (Strict Read-Only Code Audit & Q&A Clarity Gate)** across all work types (`bug`, `task`, `epic`, `pr`, `qa`) in `skills/pr-delivery/SKILL.md` and `rules/global-triggers.md` (auto-linked by `./install.sh`).
+  - Added generic Backlog API v2 client (`src/ticket-intake.mjs` + `pr-delivery ticket <URL|KEY>`) with masked API key storage (`0600`, never returned raw by `GET /api/config`).
+  - Added `pr-delivery openspec init-local --project <dir>` (`--tools none` + `<git-common-dir>/info/exclude`) so developers can use OpenSpec privately on team repositories with zero `.gitignore` or PR noise.
+  - Fixed `auditNetworkOrigin` in `src/env-orchestrator.mjs` to exclude well-known third-party icon/analytics CDNs while keeping strict backend origin enforcement and `--require-api-calls`.
+  - Expanded automated test suite to **13 test suites** covering ticket host validation, secret redaction/preservation, third-party telemetry filtering, and `init-local` clean git status.
+
 ### `v2.1.0` — 2026-12-05 (Real `@fission-ai/openspec` Integration + Executive Visual Evidence Board & Vibe-Code 4-Field Settings)
 - **Real OpenSpec Integration (`@fission-ai/openspec` v2.3.0 + `src/openspec-bridge.mjs`):**
   - Added `pr-delivery openspec <list | validate | scaffold>` backed by real `openspec validate --strict --json --no-interactive`.

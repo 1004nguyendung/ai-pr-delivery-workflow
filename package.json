@@ -1,6 +1,6 @@
 {
   "name": "ai-pr-delivery-workflow",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Unified Node.js CLI, AI Skill & Local Control Console for end-to-end PR triage, adversarial review, OpenSpec visual verification, and AC evidence delivery.",
