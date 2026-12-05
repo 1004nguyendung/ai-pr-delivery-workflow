@@ -23,6 +23,10 @@ export function createDefaultConfig() {
     evidenceRoot: defaultEvidenceRoot(),
     usageLogFile: defaultUsageLogPath(),
     webhookUrl: "",
+    integrations: {
+      backlogSpaceHost: "",
+      backlogApiKey: "",
+    },
     profiles: [
       {
         id: "default",
@@ -86,9 +90,27 @@ export function validateAndNormalizeConfig(raw) {
     evidenceRoot: String(raw?.evidenceRoot || fallback.evidenceRoot).trim(),
     usageLogFile: String(raw?.usageLogFile || fallback.usageLogFile).trim(),
     webhookUrl: String(raw?.webhookUrl || "").trim(),
+    integrations: {
+      backlogSpaceHost: String(raw?.integrations?.backlogSpaceHost || "")
+        .trim()
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/.*$/, ""),
+      backlogApiKey: String(raw?.integrations?.backlogApiKey || "").trim(),
+    },
     profiles,
     updatedAt: new Date().toISOString(),
   };
+}
+
+export function redactConfigForClient(cfg) {
+  const clone = structuredClone(cfg);
+  const hasKey = Boolean(clone?.integrations?.backlogApiKey);
+  clone.integrations = {
+    backlogSpaceHost: clone?.integrations?.backlogSpaceHost || "",
+    backlogApiKey: "",
+    backlogApiKeySet: hasKey,
+  };
+  return clone;
 }
 
 export function loadConfig(configPath = defaultConfigPath()) {
@@ -105,7 +127,21 @@ export function loadConfig(configPath = defaultConfigPath()) {
 }
 
 export function saveConfig(nextRaw, configPath = defaultConfigPath()) {
-  const normalized = validateAndNormalizeConfig(nextRaw);
+  const merged = structuredClone(nextRaw || {});
+  if (fs.existsSync(configPath)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      const existingKey = String(existing?.integrations?.backlogApiKey || "").trim();
+      const incomingKey = String(merged?.integrations?.backlogApiKey || "").trim();
+      const shouldClear = Boolean(merged?.integrations?.clearBacklogApiKey);
+      if (!incomingKey && !shouldClear && existingKey) {
+        merged.integrations = { ...(merged.integrations || {}), backlogApiKey: existingKey };
+      }
+    } catch {
+      // ignore corrupted existing file
+    }
+  }
+  const normalized = validateAndNormalizeConfig(merged);
   fs.mkdirSync(path.dirname(path.resolve(configPath)), { recursive: true });
   fs.writeFileSync(configPath, JSON.stringify(normalized, null, 2) + "\n", {
     encoding: "utf-8",

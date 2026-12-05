@@ -10,12 +10,14 @@ import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import { loadConfig } from "../src/console/config-store.mjs";
 import { startConsoleServer } from "../src/console/server.mjs";
 import { EnvOrchestrator } from "../src/env-orchestrator.mjs";
 import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, fetchPrGraphql, formatPrReport, parsePrTarget } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff } from "../src/security-scan.mjs";
+import { fetchBacklogTicket, formatTicketMarkdown, parseBacklogTarget, resolveBacklogApiKey } from "../src/ticket-intake.mjs";
 import { appendUsageLog, defaultUsageLogPath, parseUsageLog } from "../src/usage-log.mjs";
 import { launchBrowser, VisualVerifyDriver } from "../src/visual-driver.mjs";
 
@@ -40,6 +42,7 @@ const CLI_OPTIONS = {
   "storage-state": { type: "string" },
   "out-dir": { type: "string" },
   out: { type: "string" },
+  space: { type: "string" },
   project: { type: "string" },
   port: { type: "string" },
   "log-file": { type: "string" },
@@ -57,6 +60,7 @@ function printHelp() {
   console.log(`pr-delivery — Unified AI PR Delivery CLI (Node.js ESM)
 
 Usage:
+  pr-delivery ticket <BACKLOG_URL | ISSUE_KEY> [--space <host>] [--json]
   pr-delivery intake <PR_URL | owner/repo pr_number> [--strict] [--json]
   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> \\
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
@@ -70,6 +74,21 @@ Usage:
   pr-delivery log --task <ref> --type <FE|BE|FULLSTACK> --mode <mode> \\
     --baseline-min <n> --duration-min <n> --steps-auto <0-10> --status <PASS|FAIL> --note "<text>"
   pr-delivery console [--port 4310]`);
+}
+
+async function cmdTicket(positional, flags) {
+  const cfg = loadConfig();
+  const target = parseBacklogTarget(positional[0], flags.space || cfg.integrations?.backlogSpaceHost);
+  const apiKey = resolveBacklogApiKey(cfg);
+  if (!flags.json) {
+    console.log(`[PHASE] Fetching ticket ${target.issueKey} from ${target.spaceHost}`);
+  }
+  const ticket = await fetchBacklogTicket(target, apiKey);
+  if (flags.json) {
+    console.log(JSON.stringify(ticket, null, 2));
+  } else {
+    console.log(formatTicketMarkdown(ticket));
+  }
 }
 
 async function cmdIntake(positional, flags) {
@@ -298,6 +317,7 @@ async function main() {
     return;
   }
 
+  if (cmd === "ticket") return cmdTicket(rest, flags);
   if (cmd === "intake") return cmdIntake(rest, flags);
   if (cmd === "openspec") return cmdOpenSpec(rest, flags);
   if (cmd === "security") return cmdSecurity(rest, flags);

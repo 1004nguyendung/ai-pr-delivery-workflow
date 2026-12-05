@@ -6,11 +6,16 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_SRC="$REPO_DIR/skills/pr-delivery"
+RULE_SRC="$REPO_DIR/rules/global-triggers.md"
 HOME_ROOT="${PR_DELIVERY_HOME:-$HOME}"
 
 TARGETS=(
   "$HOME_ROOT/.gemini/config/skills|Antigravity CLI"
   "$HOME_ROOT/.claude/skills|Claude Code"
+)
+
+RULE_TARGETS=(
+  "$HOME_ROOT/.gemini/config/rules/pr-delivery-triggers.md|Antigravity Global Rule"
 )
 
 ACTION="install"
@@ -43,6 +48,22 @@ do_install() {
     ln -s "$SKILL_SRC" "$link_path"
     echo "[OK] Linked pr-delivery skill for $label -> $link_path"
   done
+  if [[ -f "$RULE_SRC" ]]; then
+    for entry in "${RULE_TARGETS[@]}"; do
+      local link_path="${entry%%|*}"
+      local label="${entry#*|}"
+      mkdir -p "$(dirname "$link_path")"
+      if [[ -L "$link_path" ]]; then
+        rm -f "$link_path"
+      elif [[ -e "$link_path" ]]; then
+        local backup="${link_path}.bak.${ts}"
+        mv "$link_path" "$backup"
+        echo "[BACKUP] Preserved existing non-symlink at $link_path -> $backup"
+      fi
+      ln -s "$RULE_SRC" "$link_path"
+      echo "[OK] Linked shorthand trigger rule for $label -> $link_path"
+    done
+  fi
   chmod +x "$REPO_DIR/bin/pr-delivery.mjs" "$REPO_DIR/examples/demo-sandbox.mjs" 2>/dev/null || true
   echo ""
   echo "Done! Next: npm install && npm run console"
@@ -61,6 +82,18 @@ do_check() {
       failed=1
     fi
   done
+  if [[ -f "$RULE_SRC" ]]; then
+    for entry in "${RULE_TARGETS[@]}"; do
+      local link_path="${entry%%|*}"
+      local label="${entry#*|}"
+      if [[ -L "$link_path" && "$(readlink "$link_path")" == "$RULE_SRC" ]]; then
+        echo "[OK] $label: $link_path -> $RULE_SRC"
+      else
+        echo "[FAIL] $label: expected symlink $link_path -> $RULE_SRC" >&2
+        failed=1
+      fi
+    done
+  fi
   for bin in git gh node; do
     if command -v "$bin" >/dev/null 2>&1; then
       echo "[OK] $bin: $(command -v "$bin")"
@@ -80,6 +113,16 @@ do_uninstall() {
     if [[ -L "$link_path" && "$(readlink "$link_path")" == "$SKILL_SRC" ]]; then
       rm -f "$link_path"
       echo "[OK] Removed symlink for $label: $link_path"
+    elif [[ -e "$link_path" ]]; then
+      echo "[SKIP] $link_path does not point to this repo; leaving untouched."
+    fi
+  done
+  for entry in "${RULE_TARGETS[@]}"; do
+    local link_path="${entry%%|*}"
+    local label="${entry#*|}"
+    if [[ -L "$link_path" && "$(readlink "$link_path")" == "$RULE_SRC" ]]; then
+      rm -f "$link_path"
+      echo "[OK] Removed trigger rule symlink for $label: $link_path"
     elif [[ -e "$link_path" ]]; then
       echo "[SKIP] $link_path does not point to this repo; leaving untouched."
     fi

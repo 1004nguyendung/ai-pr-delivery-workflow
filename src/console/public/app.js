@@ -117,6 +117,12 @@ function populateEnvForm() {
   $("f-evidenceRoot").value = state.config.evidenceRoot;
   $("f-usageLogFile").value = state.config.usageLogFile;
   $("f-webhookUrl").value = state.config.webhookUrl;
+  $("f-backlogSpaceHost").value = state.config.integrations?.backlogSpaceHost || "";
+  const bkInput = $("f-backlogApiKey");
+  bkInput.value = "";
+  bkInput.placeholder = state.config.integrations?.backlogApiKeySet
+    ? "Saved securely (leave blank to keep)"
+    : "Paste Backlog API key (stored 0600)";
   if (!$("run-repo").value && p.repo) $("run-repo").value = p.repo;
 }
 
@@ -138,6 +144,11 @@ function collectFormIntoConfig() {
   state.config.evidenceRoot = $("f-evidenceRoot").value.trim();
   state.config.usageLogFile = $("f-usageLogFile").value.trim();
   state.config.webhookUrl = $("f-webhookUrl").value.trim();
+  state.config.integrations = {
+    ...(state.config.integrations || {}),
+    backlogSpaceHost: $("f-backlogSpaceHost").value.trim(),
+    backlogApiKey: $("f-backlogApiKey").value.trim(),
+  };
 }
 
 async function loadConfig() {

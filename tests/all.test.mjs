@@ -11,13 +11,14 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { loadConfig, saveConfig, validateAndNormalizeConfig } from "../src/console/config-store.mjs";
+import { loadConfig, redactConfigForClient, saveConfig, validateAndNormalizeConfig } from "../src/console/config-store.mjs";
 import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.mjs";
 import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.mjs";
 import { listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
 import { evaluatePrGates, extractReviewThreads, parsePrTarget, parseRepo } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.mjs";
+import { formatTicketMarkdown, isValidBacklogHost, parseBacklogTarget } from "../src/ticket-intake.mjs";
 import { appendUsageLog, formatLogRow, parseUsageLog, splitMarkdownRow, validateLogEntry } from "../src/usage-log.mjs";
 import { buildEvidenceTableMarkdown, buildSrt, formatSrtTime, sanitizeNetworkEntry } from "../src/visual-driver.mjs";
 
@@ -422,8 +423,65 @@ test("Real OpenSpec bridge: lists active change, passes strict CLI validation & 
   }
 });
 
+test("Ticket Intake & Secret Redaction: validates Backlog hosts, masks API keys in GET /api/config & preserves on blank PUT", () => {
+  assert.equal(isValidBacklogHost("demo-team.backlog.com"), true);
+  assert.equal(isValidBacklogHost("demo-team.backlog.jp"), true);
+  assert.equal(isValidBacklogHost("evil-backlog.com"), false);
+  assert.equal(isValidBacklogHost("backlog.com"), false);
+
+  assert.deepEqual(parseBacklogTarget("https://demo-team.backlog.com/view/PROJ-123#comment-9"), {
+    spaceHost: "demo-team.backlog.com",
+    spaceOrigin: "https://demo-team.backlog.com",
+    issueKey: "PROJ-123",
+  });
+  assert.deepEqual(parseBacklogTarget("proj-456", "demo-team.backlog.com"), {
+    spaceHost: "demo-team.backlog.com",
+    spaceOrigin: "https://demo-team.backlog.com",
+    issueKey: "PROJ-456",
+  });
+  assert.throws(() => parseBacklogTarget("https://evil.example.com/view/PROJ-1"), /Unsupported host/);
+
+  const md = formatTicketMarkdown({
+    issueKey: "PROJ-123",
+    url: "https://demo-team.backlog.com/view/PROJ-123",
+    summary: "Fix filter crash",
+    issueType: "Bug",
+    status: "Open",
+    priority: "High",
+    assignee: "Dev",
+    reporter: "QA",
+    description: "Repro steps",
+    comments: [{ author: "QA", created: "2026-12-05", content: "Still failing", changes: [] }],
+  });
+  assert.match(md, /# \[PROJ-123\] Fix filter crash/);
+  assert.match(md, /Still failing/);
+
+  // Redaction & secret preservation on save
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bk-cfg-"));
+  const cfgPath = path.join(tmp, "config.json");
+  try {
+    const saved = saveConfig(
+      { integrations: { backlogSpaceHost: "demo-team.backlog.com", backlogApiKey: "synthetic_test_key_001" } },
+      cfgPath
+    );
+    const clientView = redactConfigForClient(saved);
+    assert.equal(clientView.integrations.backlogApiKey, "");
+    assert.equal(clientView.integrations.backlogApiKeySet, true);
+
+    // Subsequent PUT with blank key must preserve existing key on disk
+    const updated = saveConfig(
+      { integrations: { backlogSpaceHost: "demo-team.backlog.com", backlogApiKey: "" } },
+      cfgPath
+    );
+    assert.equal(updated.integrations.backlogApiKey, "synthetic_test_key_001");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("Unified CLI --help works cleanly", () => {
   const help = execFileSync("node", [CLI, "--help"], { encoding: "utf-8" });
+  assert.match(help, /pr-delivery ticket/);
   assert.match(help, /pr-delivery intake/);
   assert.match(help, /pr-delivery console/);
 });

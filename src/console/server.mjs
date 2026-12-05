@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { probeHttp } from "../env-orchestrator.mjs";
 import { listOpenSpecChanges } from "../openspec-bridge.mjs";
 import { parseUsageLog } from "../usage-log.mjs";
-import { defaultConfigPath, getActiveProfile, loadConfig, saveConfig } from "./config-store.mjs";
+import { defaultConfigPath, getActiveProfile, loadConfig, redactConfigForClient, saveConfig } from "./config-store.mjs";
 import { JobRunner } from "./runner.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -128,11 +128,11 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
       const { pathname } = url;
 
       if (req.method === "GET" && pathname === "/api/config") {
-        return sendJson(res, 200, { config: loadConfig(configPath), configPath });
+        return sendJson(res, 200, { config: redactConfigForClient(loadConfig(configPath)), configPath });
       }
       if (req.method === "PUT" && pathname === "/api/config") {
         const saved = saveConfig(await readJsonBody(req), configPath);
-        return sendJson(res, 200, { config: saved, configPath });
+        return sendJson(res, 200, { config: redactConfigForClient(saved), configPath });
       }
       if (req.method === "POST" && pathname === "/api/health-check") {
         const body = await readJsonBody(req);
