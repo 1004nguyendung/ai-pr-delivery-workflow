@@ -1,4 +1,4 @@
-# Quy trình vận hành từ Ticket đến PR có kiểm chứng thực tế
+# Quy trình làm việc khép kín của Dev: Từ phân tích yêu cầu đến bàn giao PR
 
 [![CI](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml)
 

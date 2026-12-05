@@ -4,7 +4,7 @@ description: >-
   End-to-end AI Delivery & PR Review Workflow with 1-word shorthand triggers
   (`bug <url>`, `task <url>`, `epic <url>`, `pr <url>`, `qa <url>`), mandatory
   Phase 0 Strict Read-Only Code Audit & PM/PO/QA Q&A Gate across ALL types,
-  OpenSpec spec-driven validation, 2 human checkpoints, 3 Adversarial Lenses,
+  OpenSpec spec-driven validation, 2 human checkpoints, 4 Adversarial Review Rules,
   real-environment Visual Verification (video + DOM-boxed AC screenshots), and
   usage logging. Activate immediately whenever user invokes bug/task/epic/pr/qa
   or pastes a Backlog ticket / GitHub PR link.
@@ -27,7 +27,7 @@ Read the applicable rule files before executing each step.
 
 Users only type **1 keyword + link/key/description**:
 - **`bug <ticket-url | key | text>`** → Phase 0 → Root-cause Triage + Failing Regression Test + Fix + Visual Verify + Ship
-- **`task <ticket-url | key | text>`** → Phase 0 → OpenSpec `propose`/`validate --strict` + Scoped Code + 3 Lenses + Visual Verify + Ship & `archive`
+- **`task <ticket-url | key | text>`** → Phase 0 → OpenSpec `propose`/`validate --strict` + Scoped Code + 4 Adversarial Rules + Visual Verify + Ship & `archive`
 - **`epic <ticket-url | key | text>`** → Phase 0 → Wave/Sub-change Decomposition + Independent PRs + 1 Final E2E Visual Verify Demo
 - **`pr <PR_URL>`** (or `conflict <PR_URL>` / `review <PR_URL>`) → Phase 0 → `intake` GraphQL → Conflict Isolation / `FIX vs REFUTE` + Verify + Push & Reply
 - **`qa <ticket-url | key | pr-url | text>`** → Phase 0 **ONLY** (hard stop after Q&A table; zero code edits)
@@ -65,7 +65,7 @@ Every implementation change (`task`, `epic`, and any non-trivial `bug` in an Ope
      - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
    - **If `openspec/` does NOT exist yet in target repo:** Explicitly report `OpenSpec: not initialized in <repo>` and offer `node <repo>/bin/pr-delivery.mjs openspec init-local --project .` (local-only via `.git/info/exclude`, zero team/PR impact) OR proceed with an explicit inline `AC-1..AC-N` contract.
 2. **Type-specific Checkpoint 1 deliverables:**
-   - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Lens 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
+   - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Rule 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
    - **`task`:** Validated `openspec/changes/<change-id>/` (`proposal.md` + `specs/**/spec.md` + `tasks.md` passing `openspec validate --strict`) + real target topology.
    - **`epic`:** Decomposed ordered **Waves / independent OpenSpec changes** (Wave 1 Contract/BE → Wave 2 FE → Wave 3 E2E Smoke) so each PR maps 1-to-1 to one validated OpenSpec change.
    - **`pr`:**
@@ -83,7 +83,7 @@ Every implementation change (`task`, `epic`, and any non-trivial `bug` in an Ope
 
 ---
 
-## Step 3 — OpenSpec Verify, 3 Adversarial Lenses & Real-Environment AC Evidence Gate
+## Step 3 — OpenSpec Verify, 4 Adversarial Rules & Real-Environment AC Evidence Gate
 1. Run project checks (`typecheck`, `lint`, `test` — auto-detect from `package.json`, `Makefile`, `pom.xml`, `build.gradle`, `pyproject.toml`).
 2. If an OpenSpec change is active, re-run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** and verify every `tasks.md` item is `[x]` and every `#### Scenario:` in `specs/**/spec.md` is covered.
 3. Execute **4 Adversarial Self-Review Rules** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
@@ -100,7 +100,7 @@ Every implementation change (`task`, `epic`, and any non-trivial `bug` in an Ope
 6. **Exception Handling:**
    - **Branch 3 (Verify/Security Fail):** Halt, log `STATUS=FAIL`, retry fix at most **2 times** within scope, then escalate.
    - **Branch 4 (Missing AC Evidence / FE Screenshot):** **HARD BLOCK** until captured or handed off.
-7. **🛑 CHECKPOINT 2 (HARD STOP):** Present Diff Summary, OpenSpec Validation & Tasks Status, Verify Outputs, 3-Lens Report, AC Evidence Table (pointing to Local Control Console `http://127.0.0.1:4310`), Conventional Commit message, and Drafted PR/Backlog Replies. **WAIT for explicit approval (`Ship`).**
+7. **🛑 CHECKPOINT 2 (HARD STOP):** Present Diff Summary, OpenSpec Validation & Tasks Status, Verify Outputs, 4-Rule Audit Report, AC Evidence Table (pointing to Local Control Console `http://127.0.0.1:4310`), Conventional Commit message, and Drafted PR/Backlog Replies. **WAIT for explicit approval (`Ship`).**
 
 ---
 

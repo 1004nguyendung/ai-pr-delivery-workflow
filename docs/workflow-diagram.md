@@ -28,7 +28,7 @@ flowchart TD
 
     S2["Step 2 [AI]: OpenSpec Apply & Scoped Fix<br/>(Dedicated Branch + Failing->Passing Regression Test)"] --> S3
 
-    S3["Step 3 [AI]: OpenSpec Verify & Real-Env Evidence Gate<br/>1) Typecheck / Lint / Test + openspec validate --strict<br/>2) 3 Adversarial Lenses (100x, Delete Half, Invariants)<br/>3) Real-Env Playwright Video + DOM-Boxed [AC-x] + Network Proof<br/>4) Security Scan (--staged)"]
+    S3["Step 3 [AI]: OpenSpec Verify & Real-Env Evidence Gate<br/>1) Typecheck / Lint / Test + openspec validate --strict<br/>2) 4 Adversarial Rules (100x, Delete Half, Property Test, Invariants)<br/>3) Real-Env Playwright Video + DOM-Boxed [AC-x] + Network Proof<br/>4) Security Scan (--staged)"]
 
     S3 --> B_Fail{"Exception Branch 3:<br/>Verify / Security fail or<br/>Counterexample breaks invariant?"}
     B_Fail -- Yes --> AlertErr["🚨 Alert Error Immediately ([ALERT]):<br/>Log STATUS=FAIL + Optional Slack Webhook"]
@@ -57,7 +57,7 @@ flowchart TD
 | **Step 1: OpenSpec Propose / PR Triage** | **AI** | Validated `openspec/changes/<id>` (or `AC-1..N`), conflict status, `FIX` vs `REFUTE` table |
 | **Checkpoint 1** | **Human** | Scope approval & decision on Q&A / false-positive review comments |
 | **Step 2: OpenSpec Apply / Scoped Fix** | **AI** | Minimal scoped code diff + reproducing regression/property tests |
-| **Step 3: Verify & Visual Evidence Gate** | **AI** | Green tests + 3-Lens report + Real-env Video/Screenshots + `network-proof.json` + security scan |
+| **Step 3: Verify & Visual Evidence Gate** | **AI** | Green tests + 4-Rule audit report + Real-env Video/Screenshots + `network-proof.json` + security scan |
 | **Checkpoint 2** | **Human** | Final review of evidence on Local Console (`127.0.0.1:4310`), diff, and replies |
 | **Step 4: Ship, Reply & Archive** | **AI** | Clean commit, pushed PR with AC table, threaded replies, `openspec archive` |
 | **Step 5: Usage Logging** | **CLI** | Structured log row (`~/.pr-delivery-usage-log.md`) + KPI aggregation |
