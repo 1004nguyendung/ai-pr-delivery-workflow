@@ -13,6 +13,43 @@ import https from "node:https";
 
 export const VALID_ENV_MODES = ["deployed", "fe-local-be-dev", "fullstack-local"];
 
+export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS = [
+  "api.iconify.design",
+  "api.simplesvg.com",
+  "api.unisvg.com",
+  "google-analytics.com",
+  "googletagmanager.com",
+  "doubleclick.net",
+  "fonts.googleapis.com",
+  "fonts.gstatic.com",
+  "sentry.io",
+  "posthog.com",
+  "mixpanel.com",
+  "segment.io",
+  "amplitude.com",
+  "hotjar.com",
+  "intercom.io",
+  "datadoghq.com",
+  "cloudflareinsights.com",
+  "cdn.jsdelivr.net",
+  "unpkg.com",
+  "cdnjs.cloudflare.com",
+];
+
+export function isThirdPartyTelemetryOrAsset(origin, extraIgnoredOrigins = []) {
+  let host = "";
+  try {
+    host = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  for (const extra of extraIgnoredOrigins) {
+    if (!extra) continue;
+    if (extra === origin || extra.toLowerCase() === host) return true;
+  }
+  return DEFAULT_IGNORED_THIRD_PARTY_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
 export function isLocalUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
@@ -126,12 +163,23 @@ export async function waitForUrl(urlStr, { timeoutMs = 60000, intervalMs = 600, 
 
 export function auditNetworkOrigin(
   networkLog,
-  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false }
+  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false, ignoreOrigins = [] }
 ) {
-  const apiCalls = networkLog.filter((e) => e.isApi);
+  const allowed = new Set([expectedApiOrigin, feOrigin].filter(Boolean));
+  const rawApiCalls = networkLog.filter((e) => e.isApi);
+  const ignoredThirdPartyCalls = [];
+  const apiCalls = [];
+
+  for (const call of rawApiCalls) {
+    if (!allowed.has(call.origin) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
+      ignoredThirdPartyCalls.push(call);
+    } else {
+      apiCalls.push(call);
+    }
+  }
+
   const wrongOriginCalls = [];
   const serverErrors = [];
-  const allowed = new Set([expectedApiOrigin, feOrigin].filter(Boolean));
 
   for (const call of apiCalls) {
     if (call.status >= 500) serverErrors.push(call);
@@ -151,6 +199,7 @@ export function auditNetworkOrigin(
   const missingApiCalls = Boolean(requireApiCalls && apiCalls.length === 0);
   return {
     totalApiCalls: apiCalls.length,
+    ignoredThirdPartyCount: ignoredThirdPartyCalls.length,
     expectedApiOrigin,
     wrongOriginCalls,
     serverErrors,

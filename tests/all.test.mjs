@@ -199,6 +199,41 @@ test("OpenSpec & Environment Orchestrator enforce real target modes and origin i
   assert.equal(zeroCalls.originValid, false);
   assert.equal(zeroCalls.missingApiCalls, true);
 
+  // Regression: 3rd-party icon CDNs & analytics beacons must not cause false-positive origin blocks,
+  // while still failing requireApiCalls if ZERO real backend API calls occurred.
+  const thirdPartyOnly = auditNetworkOrigin(
+    [
+      { method: "GET", origin: "https://api.iconify.design", pathname: "/solar.json", isApi: true, status: 200 },
+      { method: "POST", origin: "https://www.google-analytics.com", pathname: "/g/collect", isApi: true, status: 204 },
+    ],
+    {
+      envMode: "fullstack-local",
+      expectedApiOrigin: "http://localhost:8080",
+      feOrigin: "http://localhost:5173",
+      requireApiCalls: true,
+    }
+  );
+  assert.equal(thirdPartyOnly.ignoredThirdPartyCount, 2);
+  assert.equal(thirdPartyOnly.totalApiCalls, 0);
+  assert.equal(thirdPartyOnly.originValid, false);
+  assert.equal(thirdPartyOnly.missingApiCalls, true);
+
+  const realPlusThirdParty = auditNetworkOrigin(
+    [
+      { method: "GET", origin: "https://api.iconify.design", pathname: "/solar.json", isApi: true, status: 200 },
+      { method: "POST", origin: "http://localhost:8080", pathname: "/api/v1/auth/login", isApi: true, status: 401 },
+    ],
+    {
+      envMode: "fullstack-local",
+      expectedApiOrigin: "http://localhost:8080",
+      feOrigin: "http://localhost:5173",
+      requireApiCalls: true,
+    }
+  );
+  assert.equal(realPlusThirdParty.ignoredThirdPartyCount, 1);
+  assert.equal(realPlusThirdParty.totalApiCalls, 1);
+  assert.equal(realPlusThirdParty.originValid, true);
+
   const sanitized = sanitizeNetworkEntry(
     { url: () => "https://api.example.com/items?token=SECRET", method: () => "GET", resourceType: () => "fetch" },
     { status: () => 200 }
