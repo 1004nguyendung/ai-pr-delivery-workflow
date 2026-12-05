@@ -55,50 +55,60 @@ Users only type **1 keyword + link/key/description**:
 
 ---
 
-## Step 1 — Type-Specific Plan & Checkpoint 1 *(Still Read-Only)*
+## Step 1 — OpenSpec Proposal, Strict Validation & Checkpoint 1 *(Spec-Driven Lock)*
 
-- **`bug`:** Pinpoint exact root cause (`file:line`), exact files to touch, the **failing regression/property test** (Lens 3) that reproduces the bug, and the real verification topology (`deployed`, `fe-local-be-dev`, or `fullstack-local`).
-- **`task`:** If repo uses OpenSpec (`node <repo>/bin/pr-delivery.mjs openspec list --project .`), draft `openspec/changes/<change-id>/` (`proposal.md`, `specs/**/spec.md` with `WHEN/THEN` scenarios, `tasks.md`) and validate via `node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`. Otherwise extract explicit `AC-1..AC-N`.
-- **`epic`:** Decompose into ordered **Waves / independent OpenSpec changes** (Wave 1 Contract/BE → Wave 2 FE → Wave 3 E2E Smoke) so every PR stays small and reviewable.
-- **`pr`:**
-  - **Exception Branch 2 (Conflict):** If `OPEN` PR has `MERGE_CONFLICT`, isolate conflict resolution as Task #0 before any review fixes.
-  - Classify every unresolved GraphQL `reviewThread` (bot & human) into **`FIX`**, **`REFUTE`**, or **`CLARIFY`** with `file:line` citations and drafted neutral replies.
-- **🛑 CHECKPOINT 1 (HARD STOP):** Present the concise Plan / Triage Table and **WAIT for explicit developer approval** before modifying any code. (In `audit-only` mode, stop here and run Step 5.)
+Every implementation change (`task`, `epic`, and any non-trivial `bug` in an OpenSpec-enabled repo) follows the **OpenSpec 4-stage lifecycle (`propose → apply → verify → archive`)**:
+
+1. **Detect OpenSpec in target repo:** Run `node <repo>/bin/pr-delivery.mjs openspec list --project .`.
+   - **If `openspec/` exists:**
+     - Create/update `openspec/changes/<change-id>/` containing `proposal.md`, `design.md` (if architectural), `specs/<capability>/spec.md` (`ADDED`/`MODIFIED`/`REMOVED` requirements with `#### Scenario:` `WHEN`/`THEN`), and `tasks.md`.
+     - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
+   - **If `openspec/` does NOT exist yet in target repo:** Explicitly report `OpenSpec: not initialized in <repo>` and either offer `npx openspec init` (for `task`/`epic`) OR proceed with an explicit inline `AC-1..AC-N` contract (never silently skip mentioning OpenSpec status).
+2. **Type-specific Checkpoint 1 deliverables:**
+   - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Lens 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
+   - **`task`:** Validated `openspec/changes/<change-id>/` (`proposal.md` + `specs/**/spec.md` + `tasks.md` passing `openspec validate --strict`) + real target topology.
+   - **`epic`:** Decomposed ordered **Waves / independent OpenSpec changes** (Wave 1 Contract/BE → Wave 2 FE → Wave 3 E2E Smoke) so each PR maps 1-to-1 to one validated OpenSpec change.
+   - **`pr`:**
+     - **Exception Branch 2 (Conflict):** If `OPEN` PR has `MERGE_CONFLICT`, isolate conflict resolution as Task #0 before review fixes.
+     - Classify every unresolved GraphQL `reviewThread` into **`FIX`**, **`REFUTE`**, or **`CLARIFY`** with `file:line` citations and neutral draft replies.
+3. **🛑 CHECKPOINT 1 (HARD STOP):** Present the concise Plan / OpenSpec Summary / Triage Table and **WAIT for explicit developer approval** before modifying any source code. (In `audit-only` mode, stop here and run Step 5.)
 
 ---
 
-## Step 2 — Scoped Implementation / Fix
-1. Work on a dedicated branch/worktree when implementing a new `bug`/`task`/`epic` (never commit directly to `main`/`develop`).
-2. For **`bug`**, write the reproducing test FIRST and confirm it **FAILS** before applying the fix, then confirm it **PASSES**.
-3. Apply **only** the approved scope / `FIX` items (R3). Never hardcode or leak secrets (R5).
+## Step 2 — OpenSpec Apply (Scoped Implementation / Fix)
+1. Work on a dedicated branch/worktree when implementing `bug`/`task`/`epic` (never commit directly to `main`/`develop`).
+2. Follow `openspec/changes/<change-id>/tasks.md` sequentially and check off `[x]` each completed task as you go.
+3. For **`bug`**, write the reproducing test FIRST and confirm it **FAILS** before applying the fix, then confirm it **PASSES**.
+4. Apply **only** approved scope / `FIX` items (R3). Never hardcode or leak secrets (R5).
 
 ---
 
-## Step 3 — Adversarial Self-Review & Real-Environment AC Evidence Gate
+## Step 3 — OpenSpec Verify, 3 Adversarial Lenses & Real-Environment AC Evidence Gate
 1. Run project checks (`typecheck`, `lint`, `test` — auto-detect from `package.json`, `Makefile`, `pom.xml`, `build.gradle`, `pyproject.toml`).
-2. Execute **3 Adversarial Lenses** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
+2. If an OpenSpec change is active, re-run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** and verify every `tasks.md` item is `[x]` and every `#### Scenario:` in `specs/**/spec.md` is covered.
+3. Execute **3 Adversarial Lenses** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
    - **Lens 1 (`100x faster`):** Hot-path bottlenecks in diff (N+1, O(n²), redundant API fetch/re-render).
    - **Lens 2 (`Delete half`):** Remove dead code, redundant helpers, or over-engineered wrappers added in diff.
    - **Lens 3 (`Invariants & Property Test`):** List 2–5 implicit invariants, hunt boundary/null/concurrency counterexamples, verify regression test coverage.
-3. Run **1-to-1 AC Evidence Check** (`rules/ac-evidence-rules.md`):
+4. Run **1-to-1 AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic:** Sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
    - **FE / Fullstack:** Verify against the **real running environment** (never mock HTML):
-     - Scaffold from OpenSpec when present: `node <repo>/bin/pr-delivery.mjs openspec scaffold <change-id> --out /tmp/verify.mjs`.
+     - Scaffold straight from OpenSpec scenarios when active: `node <repo>/bin/pr-delivery.mjs openspec scaffold <change-id> --out /tmp/verify.mjs`.
      - Run `node <repo>/bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --out-dir <evidenceRoot>/<runId>`.
-4. Run `node <repo>/bin/pr-delivery.mjs security --staged .`.
-5. **Exception Handling:**
+5. Run `node <repo>/bin/pr-delivery.mjs security --staged .`.
+6. **Exception Handling:**
    - **Branch 3 (Verify/Security Fail):** Halt, log `STATUS=FAIL`, retry fix at most **2 times** within scope, then escalate.
    - **Branch 4 (Missing AC Evidence / FE Screenshot):** **HARD BLOCK** until captured or handed off.
-6. **🛑 CHECKPOINT 2 (HARD STOP):** Present Diff Summary, Verify Outputs, 3-Lens Report, AC Evidence Table (pointing to Local Control Console `http://127.0.0.1:4310`), Conventional Commit message, and Drafted PR/Backlog Replies. **WAIT for explicit approval (`Ship`).**
+7. **🛑 CHECKPOINT 2 (HARD STOP):** Present Diff Summary, OpenSpec Validation & Tasks Status, Verify Outputs, 3-Lens Report, AC Evidence Table (pointing to Local Control Console `http://127.0.0.1:4310`), Conventional Commit message, and Drafted PR/Backlog Replies. **WAIT for explicit approval (`Ship`).**
 
 ---
 
-## Step 4 — Commit, Push, Update PR Evidence & Reply
+## Step 4 — Ship PR, Reply & OpenSpec Archive
 1. Verify clean `git status` (no scratch/temp scripts or auth files staged).
 2. Commit with approved Conventional Commit message and push.
 3. Create/update PR with the **AC Verification & Evidence Table** (E3).
 4. Post replies to every handled GitHub review thread (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof) and draft concise QA handoff comment for Backlog.
-5. Archive completed OpenSpec changes (`npx openspec archive <change-id>`).
+5. **OpenSpec Archive:** Once verified/merged, run `npx openspec archive <change-id>` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
 
 ---
 
