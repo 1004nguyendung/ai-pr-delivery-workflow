@@ -124,25 +124,38 @@ export async function waitForUrl(urlStr, { timeoutMs = 60000, intervalMs = 600, 
   throw new Error(`${label} at ${urlStr} not ready after ${timeoutMs}ms (${last.error || `HTTP ${last.status}`})`);
 }
 
-export function auditNetworkOrigin(networkLog, { envMode, expectedApiOrigin, feOrigin }) {
+export function auditNetworkOrigin(
+  networkLog,
+  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false }
+) {
   const apiCalls = networkLog.filter((e) => e.isApi);
   const wrongOriginCalls = [];
   const serverErrors = [];
+  const allowed = new Set([expectedApiOrigin, feOrigin].filter(Boolean));
+
   for (const call of apiCalls) {
     if (call.status >= 500) serverErrors.push(call);
     if (envMode === "fullstack-local" && expectedApiOrigin) {
-      const allowed = new Set([expectedApiOrigin, feOrigin].filter(Boolean));
       if (!allowed.has(call.origin) && !isLocalUrl(call.origin)) {
+        wrongOriginCalls.push(call);
+      }
+    } else if (envMode === "fe-local-be-dev" && expectedApiOrigin) {
+      // In fe-local-be-dev, API calls must hit the configured Dev BE origin (or FE local proxy origin),
+      // NOT an unintended local backend port or unrelated remote server.
+      if (!allowed.has(call.origin)) {
         wrongOriginCalls.push(call);
       }
     }
   }
+
+  const missingApiCalls = Boolean(requireApiCalls && apiCalls.length === 0);
   return {
     totalApiCalls: apiCalls.length,
     expectedApiOrigin,
     wrongOriginCalls,
     serverErrors,
-    originValid: wrongOriginCalls.length === 0,
+    missingApiCalls,
+    originValid: wrongOriginCalls.length === 0 && !missingApiCalls,
   };
 }
 
@@ -154,10 +167,13 @@ export class EnvOrchestrator {
   }
 
   _spawn(cmd, { cwd, env = {}, label }) {
+    // detached: true puts the shell and all grandchild processes (vite/gradle/java)
+    // in a dedicated process group so teardown() kills the entire tree cleanly.
     const child = spawn(cmd, {
       cwd: cwd || process.cwd(),
       env: { ...process.env, ...env },
       shell: true,
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stderr.on("data", (c) => {
@@ -228,13 +244,17 @@ export class EnvOrchestrator {
 
   async teardown() {
     for (const { child, label } of this.children.reverse()) {
-      if (!child.killed) {
-        try {
+      if (child.exitCode !== null || child.signalCode !== null) continue;
+      try {
+        if (process.platform !== "win32" && child.pid) {
+          // Kill the entire process group (-pid) so child servers (vite/java/node) never leak ports
+          process.kill(-child.pid, "SIGTERM");
+        } else {
           child.kill("SIGTERM");
-          console.log(`[ENV] Stopped managed process: ${label}`);
-        } catch {
-          // already exited
         }
+        console.log(`[ENV] Stopped managed process group: ${label} (pid ${child.pid})`);
+      } catch {
+        // Process group already exited
       }
     }
     this.children = [];

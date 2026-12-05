@@ -15,7 +15,7 @@ import { loadConfig, saveConfig, validateAndNormalizeConfig } from "../src/conso
 import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.mjs";
 import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
-import { evaluatePrGates, extractReviewThreads, parseRepo } from "../src/pr-intake.mjs";
+import { evaluatePrGates, extractReviewThreads, parsePrTarget, parseRepo } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.mjs";
 import { appendUsageLog, formatLogRow, parseUsageLog, splitMarkdownRow, validateLogEntry } from "../src/usage-log.mjs";
 import { buildEvidenceTableMarkdown, buildSrt, formatSrtTime, sanitizeNetworkEntry } from "../src/visual-driver.mjs";
@@ -48,8 +48,18 @@ function makePr({
 }
 
 // --- 1. PR Intake & Property Invariants ---
-test("PR Intake: validates repo format and evaluates FE/BE gates accurately", () => {
+test("PR Intake: validates repo format, full GitHub PR URLs, and evaluates FE/BE gates accurately", () => {
   assert.deepEqual(parseRepo("owner/repo"), { owner: "owner", name: "repo" });
+  assert.deepEqual(parsePrTarget("https://github.com/my-org/my-repo/pull/1006/files"), {
+    owner: "my-org",
+    name: "my-repo",
+    prNumber: 1006,
+  });
+  assert.deepEqual(parsePrTarget("my-org/my-repo", "42"), {
+    owner: "my-org",
+    name: "my-repo",
+    prNumber: 42,
+  });
   for (const bad of ["", "only-owner", "a/b/c", "/repo", "owner/"]) {
     assert.throws(() => parseRepo(bad));
   }
@@ -172,6 +182,22 @@ test("OpenSpec & Environment Orchestrator enforce real target modes and origin i
   );
   assert.equal(audit.originValid, false);
 
+  // Regression: fe-local-be-dev must reject unexpected origins & requireApiCalls must reject 0 calls
+  const feDevBad = auditNetworkOrigin(
+    [{ method: "GET", origin: "https://wrong-server.example.com", pathname: "/api/x", isApi: true, status: 200 }],
+    { envMode: "fe-local-be-dev", expectedApiOrigin: "https://dev-api.example.com", feOrigin: "http://localhost:5173" }
+  );
+  assert.equal(feDevBad.originValid, false);
+
+  const zeroCalls = auditNetworkOrigin([], {
+    envMode: "fe-local-be-dev",
+    expectedApiOrigin: "https://dev-api.example.com",
+    feOrigin: "http://localhost:5173",
+    requireApiCalls: true,
+  });
+  assert.equal(zeroCalls.originValid, false);
+  assert.equal(zeroCalls.missingApiCalls, true);
+
   const sanitized = sanitizeNetworkEntry(
     { url: () => "https://api.example.com/items?token=SECRET", method: () => "GET", resourceType: () => "fetch" },
     { status: () => 200 }
@@ -254,6 +280,78 @@ test("Safe installer preserves existing real directory via backup and cleanly un
     assert.equal(fs.existsSync(existing), false);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Regression: EnvOrchestrator teardown kills grandchild processes in process group (zero port leaks)", async () => {
+  if (process.platform === "win32") return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pgroup-test-"));
+  const pidFile = path.join(tmp, "grandchild.pid");
+  const orch = new EnvOrchestrator({
+    envMode: "fullstack-local",
+    feUrl: "http://127.0.0.1:5173",
+    beUrl: "http://127.0.0.1:8080",
+  });
+  try {
+    // Spawn shell -> grandchild node process writing its PID and sleeping
+    orch._spawn(
+      `node -e 'const fs=require("fs"); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'`,
+      { label: "TEST-PGROUP" }
+    );
+    // Wait up to 3s for grandchild to write its PID
+    const deadline = Date.now() + 3000;
+    while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(fs.existsSync(pidFile), "Grandchild process should start and write PID");
+    const grandPid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+    assert.ok(grandPid > 0);
+
+    await orch.teardown();
+    await new Promise((r) => setTimeout(r, 250));
+    let stillAlive = true;
+    try {
+      process.kill(grandPid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    assert.equal(stillAlive, false, `Grandchild pid ${grandPid} leaked after teardown!`);
+  } finally {
+    await orch.teardown();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression: CLI parseArgs handles negative numbers and rejects invalid security-scan dir explicitly", async () => {
+  assert.throws(
+    () =>
+      execFileSync("node", [CLI, "log", "--task", "PR-1", "--duration-min", "-5"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    /must be numbers >= 0/
+  );
+
+  // Also verify Console server returns 400 instead of silently falling back on nonexistent targetDir
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-err-"));
+  const cfgPath = path.join(tmp, "config.json");
+  const { server } = createConsoleServer({ configPath: cfgPath });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const cfg = (await (await fetch(`${base}/api/config`)).json()).config;
+    assert.equal(cfg.profiles[0].feUrl, "");
+    assert.equal(cfg.profiles[0].beUrl, "");
+
+    const badScan = await fetch(`${base}/api/jobs/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "security-scan", params: { targetDir: "/nonexistent/path/xyz" } }),
+    });
+    assert.equal(badScan.status, 400);
+    assert.match((await badScan.json()).error, /does not exist/);
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.0.1` — 2026-12-05 (Process-Group Teardown, Origin Audit Completeness, PR URL Support & `node:util` parseArgs)
+- **Fixed zombie process / port leak (`src/env-orchestrator.mjs`, `src/console/runner.mjs`):** Spawned services and jobs in dedicated process groups (`detached: true`) and terminated the full process tree (`process.kill(-pid, 'SIGTERM')`), preventing leaked `vite`/`gradle`/`node` grandchildren from holding ports.
+- **Fixed `auditNetworkOrigin()` (`src/env-orchestrator.mjs`, `src/visual-driver.mjs`):** Enforced origin checking in `fe-local-be-dev` mode (in addition to `fullstack-local`) and added `--require-api-calls` flag so zero-API runs fail explicitly when required.
+- **Added direct GitHub PR URL support (`src/pr-intake.mjs`, `bin/pr-delivery.mjs`, Console UI):** `pr-delivery intake` and the Console input now accept full PR URLs (`https://github.com/<org>/<repo>/pull/<n>`) directly.
+- **Replaced hand-rolled CLI arg parser (`bin/pr-delivery.mjs`):** Switched to Node.js built-in `node:util` `parseArgs` with typed options.
+- **Removed silent fallback & fake default URLs (`src/console/`):** Default profile starts clean (`FE: NOT SET` / `BE: NOT SET`) and `security-scan` errors loudly if a configured directory does not exist.
+- **Added regression tests (`tests/all.test.mjs`):** Covers process-group grandchild termination, `fe-local-be-dev` origin rejection, zero-API rejection, PR URL parsing, negative arg handling, and explicit missing-dir `400` errors.
+
 ### `v2.0.0` — 2026-12-05 (Clean Single-Stack Node.js Architecture & Executive Documentation)
 - **Architectural Simplification ("Delete Half"):**
   - Eliminated multi-language fragmentation (removed redundant Python scripts, Bash wrappers, and nested `package.json`) — unified the entire toolchain into a single **Node.js 20+ ESM** codebase (`bin/pr-delivery.mjs` + `src/` + `tests/all.test.mjs`) with zero extra test dependencies and a single `npm test` command.

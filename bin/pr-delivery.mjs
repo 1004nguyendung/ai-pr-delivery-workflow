@@ -1,60 +1,65 @@
 #!/usr/bin/env node
 /**
  * Unified Single-Stack CLI for AI PR Delivery Workflow (`pr-delivery`).
- *
- * Commands:
- *   pr-delivery intake <owner/repo> <pr_number> [--strict] [--json]
- *   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> ...
- *   pr-delivery scaffold <spec.md> --out <verify.mjs>
- *   pr-delivery auth-save --url <login-url> --out <site.auth.json>
- *   pr-delivery security [--staged] [dir]
- *   pr-delivery log [--summary [--json] | --task ... --type ... --status ...]
- *   pr-delivery console [--port 4310]
+ * Uses Node.js built-in `node:util` parseArgs (handles negative numbers & edge cases cleanly).
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 import { startConsoleServer } from "../src/console/server.mjs";
 import { EnvOrchestrator } from "../src/env-orchestrator.mjs";
 import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
-import { evaluatePrGates, fetchPrGraphql, formatPrReport, parseRepo } from "../src/pr-intake.mjs";
+import { evaluatePrGates, fetchPrGraphql, formatPrReport, parsePrTarget } from "../src/pr-intake.mjs";
 import { scanDirectory, scanStagedDiff } from "../src/security-scan.mjs";
 import { appendUsageLog, defaultUsageLogPath, parseUsageLog } from "../src/usage-log.mjs";
 import { launchBrowser, VisualVerifyDriver } from "../src/visual-driver.mjs";
 
-function parseArgs(argv) {
-  const positional = [];
-  const flags = {};
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token.startsWith("--")) {
-      const key = token.slice(2);
-      const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
-        flags[key] = true;
-      } else {
-        flags[key] = next;
-        i += 1;
-      }
-    } else {
-      positional.push(token);
-    }
-  }
-  return { positional, flags };
-}
+const CLI_OPTIONS = {
+  help: { type: "boolean", short: "h", default: false },
+  strict: { type: "boolean", default: false },
+  json: { type: "boolean", default: false },
+  staged: { type: "boolean", default: false },
+  summary: { type: "boolean", default: false },
+  headed: { type: "boolean", default: false },
+  "require-api-calls": { type: "boolean", default: false },
+  "env-mode": { type: "string" },
+  url: { type: "string" },
+  "fe-url": { type: "string" },
+  "be-url": { type: "string" },
+  "fe-health-url": { type: "string" },
+  "be-health-url": { type: "string" },
+  "fe-cmd": { type: "string" },
+  "fe-cwd": { type: "string" },
+  "be-cmd": { type: "string" },
+  "be-cwd": { type: "string" },
+  "storage-state": { type: "string" },
+  "out-dir": { type: "string" },
+  out: { type: "string" },
+  port: { type: "string" },
+  "log-file": { type: "string" },
+  task: { type: "string" },
+  type: { type: "string" },
+  mode: { type: "string" },
+  "baseline-min": { type: "string" },
+  "duration-min": { type: "string" },
+  "steps-auto": { type: "string" },
+  status: { type: "string" },
+  note: { type: "string" },
+};
 
 function printHelp() {
   console.log(`pr-delivery — Unified AI PR Delivery CLI (Node.js ESM)
 
 Usage:
-  pr-delivery intake <owner/repo> <pr_number> [--strict] [--json]
+  pr-delivery intake <PR_URL | owner/repo pr_number> [--strict] [--json]
   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> \\
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
-    [--storage-state <site.auth.json>] --out-dir <dir> [--headed]
+    [--storage-state <site.auth.json>] [--require-api-calls] --out-dir <dir> [--headed]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
   pr-delivery security [--staged] [dir]
@@ -65,13 +70,8 @@ Usage:
 }
 
 async function cmdIntake(positional, flags) {
-  const repo = positional[0];
-  const prNumber = Number(positional[1]);
-  if (!repo || !Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error("Usage: pr-delivery intake <owner/repo> <pr_number> [--strict] [--json]");
-  }
-  console.log("[PHASE] Fetching PR GraphQL reviewThreads & CI status");
-  const { owner, name } = parseRepo(repo);
+  const { owner, name, prNumber } = parsePrTarget(positional[0], positional[1]);
+  console.log(`[PHASE] Fetching GraphQL reviewThreads & CI status for ${owner}/${name}#${prNumber}`);
   const prData = fetchPrGraphql(owner, name, prNumber);
   const report = evaluatePrGates(prData);
   if (flags.json) {
@@ -79,21 +79,18 @@ async function cmdIntake(positional, flags) {
   } else {
     console.log(formatPrReport(report));
   }
-  if (flags.strict && !report.gatePassed) {
-    process.exit(1);
-  }
+  if (flags.strict && !report.gatePassed) process.exit(1);
 }
 
 async function cmdSecurity(positional, flags) {
   const target = positional[0] || ".";
+  if (!fs.existsSync(target)) {
+    throw new Error(`Security scan target does not exist: ${target}`);
+  }
   console.log(`[PHASE] Running security hygiene scan (${flags.staged ? "staged" : "dir"}: ${target})`);
   const res = flags.staged ? scanStagedDiff(target) : scanDirectory(target);
-  for (const f of res.findings) {
-    console.error(`[FAIL] Potential ${f.rule} detected in ${f.file}:${f.line}`);
-  }
-  for (const ff of res.forbiddenFiles) {
-    console.error(`[FAIL] Forbidden secret/key/env file: ${ff}`);
-  }
+  for (const f of res.findings) console.error(`[FAIL] Potential ${f.rule} detected in ${f.file}:${f.line}`);
+  for (const ff of res.forbiddenFiles) console.error(`[FAIL] Forbidden secret/key/env file: ${ff}`);
   if (!res.passed) {
     console.error("[BLOCKED] Security check failed.");
     process.exit(1);
@@ -135,9 +132,7 @@ async function cmdLog(flags) {
 async function cmdScaffold(positional, flags) {
   const specPath = positional[0];
   const outPath = flags.out;
-  if (!specPath || !outPath) {
-    throw new Error("Usage: pr-delivery scaffold <spec.md> --out <verify.mjs>");
-  }
+  if (!specPath || !outPath) throw new Error("Usage: pr-delivery scaffold <spec.md> --out <verify.mjs>");
   const scenarios = parseOpenSpec(fs.readFileSync(specPath, "utf-8"));
   const code = renderVisualVerifyScript(scenarios, {
     specName: path.basename(specPath, path.extname(specPath)),
@@ -148,9 +143,7 @@ async function cmdScaffold(positional, flags) {
 }
 
 async function cmdAuthSave(flags) {
-  if (!flags.url || !flags.out) {
-    throw new Error("Usage: pr-delivery auth-save --url <login-url> --out <site.auth.json>");
-  }
+  if (!flags.url || !flags.out) throw new Error("Usage: pr-delivery auth-save --url <login-url> --out <site.auth.json>");
   const playwright = await import("playwright-core");
   const browser = await launchBrowser(playwright, { headless: false });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -221,7 +214,9 @@ async function cmdVerify(positional, flags) {
     try {
       await driver.init();
       await mod.run(page, driver, envMeta);
-      const result = await driver.finalize(context);
+      const result = await driver.finalize(context, {
+        requireApiCalls: Boolean(flags["require-api-calls"]),
+      });
       console.log("[PASS] Real-environment visual verification completed!");
       console.log("  Video:", result.videoPath);
       console.log("  Network Proof:", result.networkProofPath, `(${result.networkAudit.totalApiCalls} API calls)`);
@@ -235,9 +230,14 @@ async function cmdVerify(positional, flags) {
 }
 
 async function main() {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
-  const cmd = positional[0];
-  const rest = positional.slice(1);
+  const { values: flags, positionals } = parseArgs({
+    args: process.argv.slice(2),
+    options: CLI_OPTIONS,
+    allowPositionals: true,
+    strict: true,
+  });
+  const cmd = positionals[0];
+  const rest = positionals.slice(1);
 
   if (!cmd || flags.help) {
     printHelp();

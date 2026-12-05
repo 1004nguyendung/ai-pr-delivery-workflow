@@ -56,6 +56,20 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 `;
 
+export function parsePrTarget(repoOrUrl, maybePrNumber) {
+  const first = String(repoOrUrl || "").trim();
+  const urlMatch = first.match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
+  if (urlMatch) {
+    return { owner: urlMatch[1], name: urlMatch[2], prNumber: Number(urlMatch[3]) };
+  }
+  const { owner, name } = parseRepo(first);
+  const prNumber = Number(maybePrNumber);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`Invalid PR number '${maybePrNumber}'. Pass '<owner>/<repo> <number>' or a GitHub PR URL.`);
+  }
+  return { owner, name, prNumber };
+}
+
 export function parseRepo(repo) {
   const parts = String(repo || "").trim().split("/");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {

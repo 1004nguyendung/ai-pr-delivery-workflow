@@ -186,9 +186,15 @@ $("btn-delete-profile").addEventListener("click", async () => {
 
 // Health Check
 function setPill(el, label, res) {
+  if (!res.url) {
+    el.className = "pill pill-muted";
+    el.textContent = `${label}: NOT SET`;
+    el.title = "Configure URL in Realtime Env & Profiles tab";
+    return;
+  }
   el.className = "pill " + (res.ok ? "pill-ok" : "pill-fail");
   el.textContent = res.ok ? `${label}: UP (${res.status})` : `${label}: DOWN`;
-  el.title = res.url ? `${res.url} — ${res.ok ? `HTTP ${res.status}` : res.error || "unreachable"}` : "Not configured";
+  el.title = `${res.url} — ${res.ok ? `HTTP ${res.status}` : res.error || "unreachable"}`;
 }
 
 async function pingHealth() {

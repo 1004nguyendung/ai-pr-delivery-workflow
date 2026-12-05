@@ -304,7 +304,7 @@ export class VisualVerifyDriver {
     return filePath;
   }
 
-  async finalize(context, { strictOrigin = true } = {}) {
+  async finalize(context, { strictOrigin = true, requireApiCalls = false } = {}) {
     console.log("[PHASE] Finalizing artifacts & auditing backend origin");
     const endMs = Date.now() - this.startedAt;
     if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
@@ -322,6 +322,7 @@ export class VisualVerifyDriver {
           envMode: this.envMeta.envMode,
           expectedApiOrigin: this.envMeta.expectedApiOrigin,
           feOrigin,
+          requireApiCalls,
         })
       : null;
 
@@ -381,6 +382,11 @@ export class VisualVerifyDriver {
     fs.writeFileSync(tablePath, tableMd, "utf-8");
 
     if (strictOrigin && networkAudit && !networkAudit.originValid) {
+      if (networkAudit.missingApiCalls) {
+        throw new Error(
+          `[BLOCKED] Zero live API calls observed in mode '${this.envMeta.envMode}' (--require-api-calls enabled).`
+        );
+      }
       const bad = networkAudit.wrongOriginCalls.map((c) => `${c.method} ${c.origin}${c.pathname}`).join(", ");
       throw new Error(
         `[BLOCKED] Backend origin mismatch in mode '${this.envMeta.envMode}'! Expected '${this.envMeta.expectedApiOrigin}', got: ${bad}`

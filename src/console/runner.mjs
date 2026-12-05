@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { parsePrTarget } from "../pr-intake.mjs";
 
 const ACTION_MILESTONES = {
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
@@ -105,19 +106,18 @@ export class JobRunner {
     if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
 
     if (action === "pr-intake") {
-      const repo = String(params.repo || profile.repo || "").trim();
-      const prNumber = String(params.prNumber || "").trim();
-      if (!repo || !/^\d+$/.test(prNumber)) {
-        throw new Error("PR Intake requires valid repo ('owner/repo') and numeric PR number.");
-      }
-      const args = [cli, "intake", repo, prNumber];
+      const { owner, name, prNumber } = parsePrTarget(params.repo || profile.repo || "", params.prNumber);
+      const args = [cli, "intake", `${owner}/${name}`, String(prNumber)];
       if (params.strict) args.push("--strict");
-      return { cmd: "node", args, cwd: this.repoRoot, env, label: `PR Intake ${repo}#${prNumber}`, evidenceRunId: null };
+      return { cmd: "node", args, cwd: this.repoRoot, env, label: `PR Intake ${owner}/${name}#${prNumber}`, evidenceRunId: null };
     }
 
     if (action === "security-scan") {
-      const candidate = String(params.targetDir || profile.feCwd || "").trim();
-      const targetDir = candidate && fs.existsSync(candidate) ? candidate : this.repoRoot;
+      const explicitDir = String(params.targetDir || profile.feCwd || "").trim();
+      const targetDir = explicitDir || this.repoRoot;
+      if (!fs.existsSync(targetDir)) {
+        throw new Error(`Security scan target directory does not exist: ${targetDir}`);
+      }
       const args = [cli, "security"];
       if (params.staged) args.push("--staged");
       args.push(targetDir);
@@ -212,7 +212,12 @@ export class JobRunner {
     this.jobs.set(id, job);
 
     this._appendLog(job, "meta", `$ ${spec.cmd} ${spec.args.join(" ")}`);
-    const child = spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(spec.cmd, spec.args, {
+      cwd: spec.cwd,
+      env: spec.env,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     job.child = child;
 
     const wire = (s, name) => {
@@ -262,10 +267,18 @@ export class JobRunner {
   stopJob(id) {
     const job = this.jobs.get(id);
     if (!job) return null;
-    if (job.child && !job.child.killed) {
+    if (job.child && job.child.exitCode === null && job.child.signalCode === null) {
       job.status = "stopped";
-      job.child.kill("SIGTERM");
-      this._appendLog(job, "meta", "[STOP] Sent SIGTERM to running process.");
+      try {
+        if (process.platform !== "win32" && job.child.pid) {
+          process.kill(-job.child.pid, "SIGTERM");
+        } else {
+          job.child.kill("SIGTERM");
+        }
+      } catch {
+        // already exited
+      }
+      this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
     }
     return this._publicJob(job);
   }
