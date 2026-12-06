@@ -4,7 +4,11 @@
  * Strict security: validates Backlog hostnames, never logs or leaks API keys in errors.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+
 const ALLOWED_BACKLOG_SUFFIXES = [".backlog.com", ".backlog.jp", ".backlogtool.com"] as const;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export interface BacklogTarget {
   spaceHost: string;
@@ -16,6 +20,7 @@ export interface TicketAttachment {
   id: number;
   name: string;
   size: number;
+  localPath?: string;
 }
 
 export interface TicketChildIssue {
@@ -369,6 +374,74 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
   };
 }
 
+export function sanitizeAttachmentFilename(rawName: string, fallbackId: number): string {
+  const base = path.basename(String(rawName || "").replace(/\\/g, "/")).trim();
+  const cleaned = base.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "");
+  return cleaned || `attachment-${fallbackId}`;
+}
+
+export async function downloadBacklogAttachments(
+  target: BacklogTarget,
+  apiKey: string,
+  attachments: TicketAttachment[],
+  outDir: string,
+  { baseOrigin }: { baseOrigin?: string } = {}
+): Promise<TicketAttachment[]> {
+  if (!attachments.length) return [];
+  const absDir = path.resolve(outDir);
+  fs.mkdirSync(absDir, { recursive: true });
+  const origin = baseOrigin || target.spaceOrigin;
+  const usedNames = new Set<string>();
+  const results: TicketAttachment[] = [];
+
+  for (const att of attachments) {
+    if (att.size > MAX_ATTACHMENT_BYTES) {
+      results.push({ ...att });
+      continue;
+    }
+    const apiPath = `/api/v2/issues/${encodeURIComponent(target.issueKey)}/attachments/${encodeURIComponent(String(att.id))}`;
+    const url = new URL(`${origin}${apiPath}`);
+    url.searchParams.set("apiKey", apiKey);
+
+    let res: Response;
+    try {
+      res = await fetch(url.toString(), {
+        method: "GET",
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Backlog attachment download failed for ${apiPath}: ${msg.replaceAll(apiKey, "[REDACTED]")}`);
+    }
+
+    if (!res.ok) {
+      throw new Error(`Backlog API HTTP ${res.status} downloading attachment #${att.id} on ${apiPath}`);
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Attachment '${att.name}' exceeded ${MAX_ATTACHMENT_BYTES} bytes safety cap.`);
+    }
+
+    const safeBase = sanitizeAttachmentFilename(att.name, att.id);
+    const ext = path.extname(safeBase);
+    const stem = ext ? safeBase.slice(0, -ext.length) : safeBase;
+    let fileName = safeBase;
+    let counter = 2;
+    while (usedNames.has(fileName.toLowerCase())) {
+      fileName = `${stem}_${counter}${ext}`;
+      counter += 1;
+    }
+    usedNames.add(fileName.toLowerCase());
+
+    const localPath = path.join(absDir, fileName);
+    fs.writeFileSync(localPath, buf);
+    results.push({ ...att, localPath });
+  }
+
+  return results;
+}
+
 export function formatTicketMarkdown(ticket: Partial<NormalizedTicket> & { issueKey: string; summary: string }): string {
   const lines = [
     `# [${ticket.issueKey}] ${ticket.summary}`,
@@ -380,7 +453,9 @@ export function formatTicketMarkdown(ticket: Partial<NormalizedTicket> & { issue
   if (ticket.milestones?.length) lines.push(`- **Milestones:** ${ticket.milestones.join(", ")}`);
   if (ticket.attachments?.length) {
     lines.push(
-      `- **Attachments (${ticket.attachments.length}):** ${ticket.attachments.map((a) => `${a.name} (${a.size}B)`).join(", ")}`
+      `- **Attachments (${ticket.attachments.length}):** ${ticket.attachments
+        .map((a) => (a.localPath ? `${a.name} (${a.size}B -> ${a.localPath})` : `${a.name} (${a.size}B)`))
+        .join(", ")}`
     );
   }
 

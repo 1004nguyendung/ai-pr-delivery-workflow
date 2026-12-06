@@ -5,7 +5,7 @@
 
 import { execFileSync } from "node:child_process";
 
-const FE_FILE_RE = /\.(tsx|jsx|css|scss|sass|less|vue|svelte|html)$/i;
+const FE_FILE_RE = /\.(tsx|jsx|css|scss|sass|less|vue|svelte|html|astro|ejs|hbs|pug)$|(?:^|\/)public\/.*\.(js|mjs|ts)$/i;
 const IMAGE_RE = /!\[[^\]]*\]\([^)]+\)|<img\b/i;
 const AC_RE = /\bAC[-_ ]?\d+|Acceptance Criteria/i;
 const NON_VISUAL_RE = /Visual\s+Impact\s*:\s*None\b/i;
@@ -31,6 +31,7 @@ query($owner: String!, $name: String!, $number: Int!, $filesCursor: String, $thr
           commit {
             statusCheckRollup {
               contexts(first: 100) {
+                pageInfo { hasNextPage }
                 nodes {
                   ... on CheckRun { name conclusion status }
                   ... on StatusContext { context state }
@@ -165,13 +166,13 @@ export interface GraphqlPrPayload {
     nodes?: Array<{
       commit?: {
         statusCheckRollup?: {
-          contexts?: { nodes?: GraphqlCheckContext[] };
+          contexts?: { pageInfo?: GraphqlPageInfo; nodes?: GraphqlCheckContext[] };
         } | null;
       };
     }>;
   };
   reviewThreads?: { pageInfo?: GraphqlPageInfo; nodes?: GraphqlReviewThread[] };
-  truncated?: { files?: boolean; reviewThreads?: boolean };
+  truncated?: { files?: boolean; reviewThreads?: boolean; checks?: boolean };
 }
 
 export interface PrGateReport {
@@ -192,7 +193,7 @@ export interface PrGateReport {
   ciPending: CiFailure[];
   unresolvedThreads: UnresolvedReviewThread[];
   resolvedThreadsCount: number;
-  truncated: { files: boolean; reviewThreads: boolean };
+  truncated: { files: boolean; reviewThreads: boolean; checks: boolean };
   warnings: PrGateWarning[];
   gatePassed: boolean;
 }
@@ -353,14 +354,20 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
       message: "PR has a CHANGES_REQUESTED review decision (check top-level review comments).",
     });
   }
+  const commits = prData?.commits?.nodes || [];
+  const checksHasNext = Boolean(
+    commits[commits.length - 1]?.commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage
+  );
   const truncated = {
     files: Boolean(prData?.truncated?.files),
     reviewThreads: Boolean(prData?.truncated?.reviewThreads),
+    checks: Boolean(prData?.truncated?.checks || checksHasNext),
   };
-  if (truncated.files || truncated.reviewThreads) {
+  if (truncated.files || truncated.reviewThreads || truncated.checks) {
     const parts: string[] = [];
     if (truncated.files) parts.push("files");
     if (truncated.reviewThreads) parts.push("reviewThreads");
+    if (truncated.checks) parts.push("checks");
     warnings.push({
       branch: "Checkpoint 1",
       code: "DATA_TRUNCATED",
@@ -446,11 +453,16 @@ export function fetchPrGraphql(owner: string, name: string, prNumber: number, ho
     }
   }
 
+  const commits = merged?.commits?.nodes || [];
+  const checksHasMore = Boolean(
+    commits[commits.length - 1]?.commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage
+  );
+
   return {
     ...(merged || {}),
     files: { nodes: allFiles },
     reviewThreads: { nodes: allThreads },
-    truncated: { files: filesHasMore, reviewThreads: threadsHasMore },
+    truncated: { files: filesHasMore, reviewThreads: threadsHasMore, checks: checksHasMore },
   };
 }
 

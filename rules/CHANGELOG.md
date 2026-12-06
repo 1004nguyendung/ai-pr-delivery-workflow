@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.4.0` — 2026-12-06 (Global CLI Symlink, Backlog Attachment Download, Console Auth-Save & Graceful SSE Shutdown)
+- **Trigger:** Final polish pass addressing remaining edge cases and developer ergonomics (global `pr-delivery` command across repositories, Phase 0 visual inspection of Backlog attachments, Console `auth-save` + SSE shutdown, and non-git security scans).
+- **Features & Fixes:**
+  - `src/ticket-intake.ts` & `src/cli.ts`: Added `pr-delivery ticket <URL|KEY> --attachments-dir <dir>` (`downloadBacklogAttachments`) with filename path-traversal sanitization, collision dedup, 20MB cap, and redacted error messages; upgraded `cmdAuthSave` to save `0600` files and support non-TTY browser-window-close workflow when triggered from Console UI.
+  - `src/console/`: Added `closeServerGracefully()` (`server.closeAllConnections()` + 3s fallback) so `Ctrl+C` exits immediately even with open SSE streams; wired `Save Auth` (`auth-save`) action into Tab 1 + optional `autoLogTask` on `security-scan`/`visual-verify-run`; refined `_updateMilestoneFromLine()` so all 2-step actions smoothly advance milestones.
+  - `src/pr-intake.ts` & `src/security-scan.ts`: Expanded `FE_FILE_RE` to `.astro`/`.ejs`/`.hbs`/`.pug`/`public/*.{js,mjs,ts}` and added `truncated.checks` (`statusCheckRollup.contexts.pageInfo.hasNextPage`) to `DATA_TRUNCATED`; enforced `forbiddenFiles` (`.env`, `.pem`, `auth.json`) on non-git directories as well.
+  - `install.sh`, `prompts/01..05`, `rules/*`, `README.md`: Auto-linked `~/.local/bin/pr-delivery -> bin/pr-delivery.mjs` (with backup, `--check`, `--uninstall`) and standardized CLI invocations in prompts & rules to `pr-delivery ...`.
+
 ### `v2.3.2` — 2026-12-06 (Signal Safety, Prefixed Secret Detection, CLI/Console Parity & Cross-Platform Hardening)
 - **Trigger:** Deep end-to-end codebase audit identified signal teardown leaks in `pr-delivery verify`, missed prefixed secret env assignments, broken `openspec validate --json` stdout, `evidenceRoot` mismatch between CLI and Console on macOS, missing `--ignore-origin`/`--allow-failed-ac`/`reply --resolve`, and Console workspace ambiguity.
 - **Reliability & Security Fixes:**

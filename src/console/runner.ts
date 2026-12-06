@@ -20,6 +20,7 @@ export type JobAction =
   | "openspec-validate"
   | "openspec-scaffold"
   | "openspec-archive"
+  | "auth-save"
   | "security-scan"
   | "run-tests"
   | "visual-verify-demo"
@@ -80,6 +81,7 @@ const ACTION_MILESTONES: Record<string, string[]> = {
   "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
   "openspec-scaffold": ["Parse OpenSpec Scenarios", "Write Playwright Verify Script"],
   "openspec-archive": ["Archive OpenSpec Change", "Merge Delta Specs"],
+  "auth-save": ["Launch Login Browser", "Save Authenticated Session"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
   "run-tests": ["Build TypeScript", "Execute Unified Test Suite"],
   "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
@@ -148,13 +150,22 @@ export class JobRunner {
       if (
         line.includes("Launching Playwright") ||
         line.includes("Evaluating PR hard gates") ||
+        line.includes("Rendering structured ticket") ||
+        line.includes("Downloading ") ||
+        line.includes("Complete login in the browser") ||
         line.includes("Archiving OpenSpec")
       ) {
         job.completedSteps = Math.max(job.completedSteps, 1);
       } else if (line.includes("Finalizing artifacts")) {
         job.completedSteps = Math.max(job.completedSteps, 2);
       }
-    } else if (line.includes("[ENV OK]") || line.includes("Done in ") || line.includes("[OK] Initialized")) {
+    } else if (
+      line.includes("[ENV OK]") ||
+      line.includes("[OK] Initialized") ||
+      line.includes("[OK] Scaffolded") ||
+      line.includes("✔ ") ||
+      line.includes('"summary"')
+    ) {
       job.completedSteps = Math.max(job.completedSteps, 1);
       if (line.includes("[ENV OK]")) job.phase = "Target environment verified";
     } else if (line.startsWith("[CAPTURE]")) {
@@ -308,6 +319,24 @@ export class JobRunner {
       };
     }
 
+    if (action === "auth-save") {
+      const targetUrl = String(params.url || profile.feUrl || "").trim();
+      if (!targetUrl) {
+        throw new Error("Auth Save requires Frontend URL in profile settings (or explicit params.url).");
+      }
+      const outPath =
+        String(params.out || profile.storageState || "").trim() ||
+        path.join(config.evidenceRoot, `${profile.id}.auth.json`);
+      return {
+        cmd: "node",
+        args: [cli, "auth-save", "--url", targetUrl, "--out", outPath],
+        cwd: this.repoRoot,
+        env,
+        label: `Save Auth Session (${profile.name})`,
+        evidenceRunId: null,
+      };
+    }
+
     if (action === "security-scan") {
       const explicitDir = String(params.targetDir || "").trim();
       const targetDir = explicitDir || profile.feCwd || profile.beCwd || this.repoRoot;
@@ -316,6 +345,8 @@ export class JobRunner {
       }
       const args = [cli, "security"];
       if (params.staged) args.push("--staged");
+      const autoLogTask = String(params.autoLogTask || "").trim();
+      if (autoLogTask) args.push("--auto-log-task", autoLogTask);
       args.push(targetDir);
       return {
         cmd: "node",
@@ -384,6 +415,8 @@ export class JobRunner {
       if (profile.beCwd) args.push("--be-cwd", profile.beCwd);
       if (profile.storageState) args.push("--storage-state", profile.storageState);
       if (profile.ignoreOrigins) args.push("--ignore-origin", profile.ignoreOrigins);
+      const autoLogTask = String(params.autoLogTask || "").trim();
+      if (autoLogTask) args.push("--auto-log-task", autoLogTask);
       if (params.requireApiCalls !== false) args.push("--require-api-calls");
       if (params.allowFailedAc) args.push("--allow-failed-ac");
       if (params.headed) args.push("--headed");

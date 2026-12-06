@@ -18,14 +18,14 @@ Inputs:
 
 Tasks:
 1. If an OpenSpec change is active, scaffold directly from the change directory:
-   `node bin/pr-delivery.mjs openspec scaffold <change-id> --project . --out <verify-script.mjs>`
-   (or for a standalone spec file: `node bin/pr-delivery.mjs scaffold <spec.md> --out <verify-script.mjs>`)
+   `pr-delivery openspec scaffold <change-id> --project . --out <verify-script.mjs>`
+   (or for a standalone spec file: `pr-delivery scaffold <spec.md> --out <verify-script.mjs>`)
 2. Bind real Playwright locators (`getByRole`, `getByLabel`, `getByTestId`) inside `export async function run(page, driver, env)` navigating directly to `env.feUrl` (NEVER `page.setContent()`):
    - `driver.type(...)` for visible character-by-character input
    - `driver.click(...)` for smooth visible cursor movement + click ripple
    - `driver.step(...)` for clear step subtitles
    - `driver.captureAC(...)` after each real assertion for DOM-boxed `[AC-x].png` screenshots with subtitles
 3. Run against the real environment:
-   `node bin/pr-delivery.mjs verify <verify-script.mjs> --env-mode <mode> --fe-url <FE_URL> --be-url <BE_URL> [--storage-state <auth.json>] --require-api-calls --out-dir <output-dir>`
+   `pr-delivery verify <verify-script.mjs> --env-mode <mode> --fe-url <FE_URL> --be-url <BE_URL> [--storage-state <auth.json>] [--ignore-origin <csv>] --require-api-calls --out-dir <output-dir>`
 4. Confirm `network-proof.json` shows real API calls to the expected Backend origin (zero origin mismatch, zero 5xx) and present `demo.mp4`/`demo.webm`, `subtitles.srt`, `[AC-x].png`, `network-proof.json`, and `evidence-table.md` at Checkpoint 2.
 ```

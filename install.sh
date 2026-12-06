@@ -7,7 +7,9 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_SRC="$REPO_DIR/skills/pr-delivery"
 RULE_SRC="$REPO_DIR/rules/global-triggers.md"
+BIN_SRC="$REPO_DIR/bin/pr-delivery.mjs"
 HOME_ROOT="${PR_DELIVERY_HOME:-$HOME}"
+CLI_LINK="$HOME_ROOT/.local/bin/pr-delivery"
 
 TARGETS=(
   "$HOME_ROOT/.gemini/config/skills|Antigravity CLI"
@@ -66,6 +68,22 @@ do_install() {
     done
   fi
   chmod +x "$REPO_DIR/bin/pr-delivery.mjs" "$REPO_DIR/examples/demo-sandbox.mjs" 2>/dev/null || true
+  if [[ -f "$BIN_SRC" ]]; then
+    mkdir -p "$(dirname "$CLI_LINK")"
+    if [[ -L "$CLI_LINK" ]]; then
+      rm -f "$CLI_LINK"
+    elif [[ -e "$CLI_LINK" ]]; then
+      local backup="${CLI_LINK}.bak.${ts}"
+      mv "$CLI_LINK" "$backup"
+      echo "[BACKUP] Preserved existing non-symlink at $CLI_LINK -> $backup"
+    fi
+    ln -s "$BIN_SRC" "$CLI_LINK"
+    echo "[OK] Linked global CLI binary -> $CLI_LINK"
+    case ":$PATH:" in
+      *":$(dirname "$CLI_LINK"):"*) ;;
+      *) echo "[INFO] Add '$(dirname "$CLI_LINK")' to your PATH to run 'pr-delivery' from any directory." ;;
+    esac
+  fi
   echo ""
   echo "Done! Next: yarn install && yarn console"
 }
@@ -94,6 +112,14 @@ do_check() {
         failed=1
       fi
     done
+  fi
+  if [[ -f "$BIN_SRC" ]]; then
+    if [[ -L "$CLI_LINK" && "$(readlink "$CLI_LINK")" == "$BIN_SRC" ]]; then
+      echo "[OK] Global CLI: $CLI_LINK -> $BIN_SRC"
+    else
+      echo "[FAIL] Global CLI: expected symlink $CLI_LINK -> $BIN_SRC" >&2
+      failed=1
+    fi
   fi
   for bin in git gh node yarn; do
     if command -v "$bin" >/dev/null 2>&1; then
@@ -139,6 +165,12 @@ do_uninstall() {
       echo "[SKIP] $link_path does not point to this repo; leaving untouched."
     fi
   done
+  if [[ -L "$CLI_LINK" && "$(readlink "$CLI_LINK")" == "$BIN_SRC" ]]; then
+    rm -f "$CLI_LINK"
+    echo "[OK] Removed global CLI symlink: $CLI_LINK"
+  elif [[ -e "$CLI_LINK" ]]; then
+    echo "[SKIP] $CLI_LINK does not point to this repo; leaving untouched."
+  fi
 }
 
 case "$ACTION" in

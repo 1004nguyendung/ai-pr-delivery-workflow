@@ -7,10 +7,10 @@
 
 ## O1. Mandatory OpenSpec Spec-Driven Intake (Step 1)
 **OpenSpec (`@fission-ai/openspec`) is a required workflow dependency** for every `task`, `epic`, and behavior-changing `bug`:
-1. Check `node bin/pr-delivery.mjs openspec list --project .`. If `openspec/` is missing in the target repo, automatically bootstrap it locally via `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + `.git/info/exclude` — zero team/PR impact).
+1. Check `pr-delivery openspec list --project .`. If `openspec/` is missing in the target repo, automatically bootstrap it locally via `pr-delivery openspec init-local --project .` (`--tools none` + `.git/info/exclude` — zero team/PR impact).
 2. Author/read `proposal.md`, `design.md` (when architectural), `tasks.md`, and delta specs (`specs/**/spec.md`).
 3. Map every `#### Scenario:` (`GIVEN / WHEN / THEN`) 1-to-1 to a numbered `AC-1..AC-N`.
-4. Run `node bin/pr-delivery.mjs openspec validate <change>` (`--strict`) and pass **before** Checkpoint 1 & implementation.
+4. Run `pr-delivery openspec validate <change>` (`--strict`) and pass **before** Checkpoint 1 & implementation.
 
 ---
 
@@ -25,7 +25,7 @@
 ---
 
 ## O3. Visual Recording & Screenshot Quality Standard (Hard Requirements)
-Every Frontend / user-facing verification recording generated via `node bin/pr-delivery.mjs verify` **must** satisfy all four readability standards:
+Every Frontend / user-facing verification recording generated via `pr-delivery verify` **must** satisfy all four readability standards:
 1. **Visible Smooth Mouse Cursor & Click Ripple:** Never teleport clicks invisibly. Always use `driver.click()` / `driver.moveTo()` so viewers watch the SVG cursor move smoothly and trigger a click ripple on the target control.
 2. **Visible Data Entry:** Never use silent instant `fill()` alone when demonstrating user input. Use `driver.type()` (`pressSequentially` with visible typing delay) so viewers clearly read every entered value.
 3. **Clear Step Subtitles:** Every action and assertion must call `driver.step()` / `driver.click()` / `driver.type()` with a concise description displayed in the bottom subtitle bar (`[AC-x · Step N] <clear action>`) and exported to `subtitles.srt`.

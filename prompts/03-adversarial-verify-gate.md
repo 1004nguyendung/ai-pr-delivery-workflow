@@ -12,8 +12,8 @@ Execute Step 3 of `pr-delivery` (Mode: <scoped-pr | deep-audit>):
    - Rule 3 (Bug -> Property Test): Lock every bug fix with a failing->passing test generalized across randomized/boundary inputs.
    - Rule 4 (Implicit Invariants & Counterexamples): List 2-5 implicit invariants, hunt adversarial counterexamples, and halt via Branch 3 if any invariant breaks.
 3. Verify 1-to-1 AC Evidence (rules/ac-evidence-rules.md):
-   - Map every AC-x to concrete proof (test/API output for BE; live video + auto DOM-boxed `[AC-x]` screenshots for FE via `node bin/pr-delivery.mjs verify`).
+   - Map every AC-x to concrete proof (test/API output for BE; live video + auto DOM-boxed `[AC-x]` screenshots for FE via `pr-delivery verify`).
    - If ANY AC lacks evidence, BLOCK and list missing items (Branch 4).
-4. Run security scan (`node bin/pr-delivery.mjs security --staged .`).
+4. Run security scan (`pr-delivery security --staged .`).
 5. STOP at Checkpoint 2 with: Diff summary + Verify output + 4-Rule audit report + AC Evidence table + Commit message + Drafted reviewer replies.
 ```

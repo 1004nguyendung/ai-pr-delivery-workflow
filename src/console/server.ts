@@ -338,11 +338,28 @@ export function createConsoleServer({
   return { server, runner };
 }
 
+export function closeServerGracefully(server: Server, runner: JobRunner, onDone?: () => void): void {
+  runner.stopAllRunningJobs();
+  const forceTimer = setTimeout(() => {
+    if (onDone) onDone();
+  }, 3000);
+  forceTimer.unref();
+  server.close(() => {
+    clearTimeout(forceTimer);
+    if (onDone) onDone();
+  });
+  if (typeof server.closeAllConnections === "function") {
+    server.closeAllConnections();
+  }
+}
+
 export function startConsoleServer(port = 4310): Server {
   const { server, runner } = createConsoleServer();
+  let shuttingDown = false;
   const shutdown = (): void => {
-    runner.stopAllRunningJobs();
-    server.close(() => process.exit(0));
+    if (shuttingDown) return;
+    shuttingDown = true;
+    closeServerGracefully(server, runner, () => process.exit(0));
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

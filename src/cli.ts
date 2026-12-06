@@ -30,6 +30,7 @@ import {
 } from "./pr-intake.js";
 import { scanDirectory, scanStagedDiff } from "./security-scan.js";
 import {
+  downloadBacklogAttachments,
   fetchBacklogTicket,
   formatTicketMarkdown,
   parseBacklogTarget,
@@ -68,6 +69,7 @@ const CLI_OPTIONS = {
   space: { type: "string" },
   comment: { type: "string" },
   "comment-file": { type: "string" },
+  "attachments-dir": { type: "string" },
   "thread-id": { type: "string" },
   body: { type: "string" },
   hostname: { type: "string" },
@@ -114,6 +116,7 @@ type CliFlags = {
   space?: string;
   comment?: string;
   "comment-file"?: string;
+  "attachments-dir"?: string;
   "thread-id"?: string;
   body?: string;
   hostname?: string;
@@ -140,7 +143,7 @@ function printHelp(): void {
   console.log(`pr-delivery — Unified Ticket-to-PR Delivery CLI (TypeScript / Node.js ESM)
 
 Usage:
-  pr-delivery ticket <BACKLOG_URL | ISSUE_KEY> [--space <host>] [--comment "<text>" | --comment-file <path>] [--json]
+  pr-delivery ticket <BACKLOG_URL | ISSUE_KEY> [--space <host>] [--attachments-dir <dir>] [--comment "<text>" | --comment-file <path>] [--json]
   pr-delivery intake <PR_URL | owner/repo pr_number> [--strict] [--json]
   pr-delivery reply --thread-id <PRRT_...> --body "<text>" [--resolve] [--hostname <ghes-host>] [--json]
   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> \\
@@ -205,9 +208,16 @@ async function cmdTicket(positional: string[], flags: CliFlags): Promise<void> {
     console.log(`[PHASE] Fetching ticket ${target.issueKey} from ${target.spaceHost}`);
   }
   const ticket = await fetchBacklogTicket(target, apiKey);
+  if (flags["attachments-dir"] && ticket.attachments?.length) {
+    if (!flags.json) {
+      console.log(`[PHASE] Downloading ${ticket.attachments.length} attachment(s) -> ${flags["attachments-dir"]}`);
+    }
+    ticket.attachments = await downloadBacklogAttachments(target, apiKey, ticket.attachments, flags["attachments-dir"]);
+  }
   if (flags.json) {
     console.log(JSON.stringify(ticket, null, 2));
   } else {
+    console.log("[PHASE] Rendering structured ticket context");
     console.log(formatTicketMarkdown(ticket));
   }
 }
@@ -412,26 +422,68 @@ async function cmdScaffold(positional: string[], flags: CliFlags): Promise<void>
 
 async function cmdAuthSave(flags: CliFlags): Promise<void> {
   if (!flags.url || !flags.out) throw new Error("Usage: pr-delivery auth-save --url <login-url> --out <site.auth.json>");
+  const absOut = path.resolve(flags.out);
+  fs.mkdirSync(path.dirname(absOut), { recursive: true });
   const playwright = await import("playwright-core");
   const browser = await launchBrowser(playwright, { headless: false });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
+
+  const saveState = async (): Promise<void> => {
+    await context.storageState({ path: absOut });
+    try {
+      fs.chmodSync(absOut, 0o600);
+    } catch {
+      // best-effort on Windows
+    }
+  };
+
   try {
+    console.log(`[PHASE] Opening login browser at ${flags.url}`);
     await page.goto(flags.url, { waitUntil: "domcontentloaded" });
-    console.log(`[AUTH] Browser opened at ${flags.url}`);
-    console.log("[AUTH] Complete login manually, then press ENTER here to save storageState...");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    await new Promise<void>((resolve) =>
-      rl.question("", () => {
-        rl.close();
-        resolve();
-      })
-    );
-    fs.mkdirSync(path.dirname(path.resolve(flags.out)), { recursive: true });
-    await context.storageState({ path: flags.out });
-    console.log(`[OK] Saved authenticated session -> ${flags.out} (gitignored)`);
+    if (process.stdin.isTTY) {
+      console.log("[AUTH] Complete login manually, then press ENTER here to save storageState...");
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      await new Promise<void>((resolve) =>
+        rl.question("", () => {
+          rl.close();
+          resolve();
+        })
+      );
+      await saveState();
+    } else {
+      console.log("[PHASE] Complete login in the browser window, then close the browser window to finish saving.");
+      let saving = false;
+      const snapshot = async (): Promise<void> => {
+        if (saving || page.isClosed()) return;
+        saving = true;
+        try {
+          await saveState();
+        } catch {
+          // page may be navigating or closing
+        } finally {
+          saving = false;
+        }
+      };
+      await snapshot();
+      page.on("load", () => void snapshot());
+      const interval = setInterval(() => void snapshot(), 2000);
+      try {
+        await new Promise<void>((resolve) => {
+          page.once("close", () => resolve());
+          browser.once("disconnected", () => resolve());
+        });
+      } finally {
+        clearInterval(interval);
+      }
+    }
+    console.log(`[PASS] Saved authenticated session -> ${absOut} (mode 0600, gitignored)`);
   } finally {
-    await browser.close();
+    try {
+      await browser.close();
+    } catch {
+      // already disconnected
+    }
   }
 }
 

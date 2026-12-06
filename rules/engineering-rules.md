@@ -8,7 +8,7 @@
 ## R1. Strict Audit Before Any Edit (No Blind Coding)
 - Never edit files, commit, or reply to PR comments before completing **Step 1 (Intake & Triage)** and receiving human approval at **Checkpoint 1**.
 - Always verify every review comment against the **actual codebase and git diff** before deciding whether it is valid.
-- **Inline Thread Completeness (R1.1):** Never rely solely on `gh pr view` top-level comments. Always fetch inline review threads via `node bin/pr-delivery.mjs intake <owner/repo> <pr_number>` (GraphQL `reviewThreads`) and ignore threads that are already resolved or already answered with a verified fix commit.
+- **Inline Thread Completeness (R1.1):** Never rely solely on `gh pr view` top-level comments. Always fetch inline review threads via `pr-delivery intake <owner/repo> <pr_number>` (GraphQL `reviewThreads`) and ignore threads that are already resolved or already answered with a verified fix commit.
 
 ## R2. Fix vs Refute Discipline (Stop Endless Bot Review Loops)
 - Classify every unresolved review comment (bot or human) into exactly one bucket:
@@ -31,4 +31,4 @@
 ## R5. Security & Secret Hygiene (Zero Tolerance)
 - **Never** hardcode, commit, log, or ask the user to paste raw API keys, access tokens, cookies, passwords, or `.env` values into prompts or files.
 - Always read credentials from local environment variables or OS keyring (`gh auth`, local `.env` ignored by git).
-- Run `node bin/pr-delivery.mjs security --staged .` before pushing changes.
+- Run `pr-delivery security --staged .` before pushing changes.

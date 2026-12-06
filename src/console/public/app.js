@@ -488,6 +488,7 @@ $("btn-run-ticket").addEventListener("click", () => triggerAction("ticket-fetch"
 $("btn-run-intake").addEventListener("click", () => triggerAction("pr-intake", { repo: $("run-repo").value.trim(), prNumber: $("run-pr").value.trim(), strict: $("run-strict").checked }));
 $("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked, requireApiCalls: $("run-require-api").checked, allowFailedAc: $("run-allow-failed-ac").checked }));
 $("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
+$("btn-auth-save").addEventListener("click", () => triggerAction("auth-save", {}));
 $("btn-run-sec").addEventListener("click", () => triggerAction("security-scan", { staged: false }));
 $("btn-run-sec-staged").addEventListener("click", () => triggerAction("security-scan", { staged: true }));
 $("btn-run-tests").addEventListener("click", () => triggerAction("run-tests", {}));

@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,7 @@ import {
   validateAndNormalizeConfig,
 } from "../src/console/config-store.js";
 import {
+  closeServerGracefully,
   createConsoleServer,
   isAllowedLocalRequest,
   listEvidenceRuns,
@@ -50,7 +52,13 @@ import {
   type GraphqlReviewThread,
 } from "../src/pr-intake.js";
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.js";
-import { formatTicketMarkdown, isValidBacklogHost, parseBacklogTarget } from "../src/ticket-intake.js";
+import {
+  downloadBacklogAttachments,
+  formatTicketMarkdown,
+  isValidBacklogHost,
+  parseBacklogTarget,
+  sanitizeAttachmentFilename,
+} from "../src/ticket-intake.js";
 import {
   appendUsageLog,
   formatLogRow,
@@ -1020,6 +1028,139 @@ test("Regression (v2.3.2): PR DATA_TRUNCATED + dual warnings, OpenSpec step vari
     assert.equal(fs.existsSync(outScript), true);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 8. v2.4.0 Features & Final Polish Regressions ---
+test("Feature (v2.4.0): Backlog attachment download sanitizes filenames, dedups & protects API key; non-git security scan catches forbidden files", async () => {
+  assert.equal(sanitizeAttachmentFilename("../../evil screen.png", 1), "evil_screen.png");
+  assert.equal(sanitizeAttachmentFilename("...", 99), "attachment-99");
+
+  const secretKey = "synthetic_backlog_key_9999";
+  const mockServer = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    assert.equal(u.searchParams.get("apiKey"), secretKey);
+    if (u.pathname.endsWith("/attachments/1")) {
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(Buffer.from("PNG_BYTES_1"));
+      return;
+    }
+    if (u.pathname.endsWith("/attachments/2")) {
+      res.writeHead(200, { "Content-Type": "image/png" });
+      res.end(Buffer.from("PNG_BYTES_2"));
+      return;
+    }
+    res.writeHead(500);
+    res.end("boom");
+  });
+  await new Promise<void>((r) => mockServer.listen(0, "127.0.0.1", r));
+  const addr = mockServer.address() as AddressInfo;
+  const baseOrigin = `http://127.0.0.1:${addr.port}`;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v240-att-"));
+  const outDir = path.join(tmp, "downloads");
+  const nonGitDir = path.join(tmp, "plain-folder");
+  try {
+    const target = { spaceHost: "demo.backlog.com", spaceOrigin: "https://demo.backlog.com", issueKey: "PROJ-9" };
+    const downloaded = await downloadBacklogAttachments(
+      target,
+      secretKey,
+      [
+        { id: 1, name: "../../bug screen.png", size: 11 },
+        { id: 2, name: "bug_screen.png", size: 11 },
+      ],
+      outDir,
+      { baseOrigin }
+    );
+    assert.equal(downloaded.length, 2);
+    assert.equal(path.dirname(downloaded[0].localPath!), path.resolve(outDir));
+    assert.equal(path.basename(downloaded[0].localPath!), "bug_screen.png");
+    assert.equal(path.basename(downloaded[1].localPath!), "bug_screen_2.png");
+    assert.equal(fs.readFileSync(downloaded[0].localPath!, "utf-8"), "PNG_BYTES_1");
+    assert.equal(fs.readFileSync(downloaded[1].localPath!, "utf-8"), "PNG_BYTES_2");
+
+    const md = formatTicketMarkdown({ issueKey: "PROJ-9", summary: "UI bug", attachments: downloaded });
+    assert.ok(md.includes(downloaded[0].localPath!));
+
+    await assert.rejects(
+      () => downloadBacklogAttachments(target, secretKey, [{ id: 500, name: "fail.png", size: 10 }], outDir, { baseOrigin }),
+      (err: Error) => !err.message.includes(secretKey) && /HTTP 500/.test(err.message)
+    );
+
+    // Non-git directory MUST still catch forbidden files while allowing .env.example
+    fs.mkdirSync(nonGitDir, { recursive: true });
+    fs.writeFileSync(path.join(nonGitDir, ".env"), "PORT=3000\n");
+    fs.writeFileSync(path.join(nonGitDir, ".env.example"), "PORT=3000\n");
+    fs.writeFileSync(path.join(nonGitDir, "server.pem"), "dummy\n");
+    fs.writeFileSync(path.join(nonGitDir, "app.auth.json"), "{}\n");
+    const nonGitScan = scanDirectory(nonGitDir);
+    assert.equal(nonGitScan.passed, false);
+    assert.ok(nonGitScan.forbiddenFiles.includes(".env"));
+    assert.ok(nonGitScan.forbiddenFiles.includes("server.pem"));
+    assert.ok(nonGitScan.forbiddenFiles.includes("app.auth.json"));
+    assert.equal(nonGitScan.forbiddenFiles.includes(".env.example"), false);
+  } finally {
+    await new Promise<void>((r) => mockServer.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.4.0): PR FE_FILE_RE + checks truncation, global CLI installer symlink & graceful SSE server shutdown", async () => {
+  // FE file detection covers .astro/.hbs/public/*.js without false positives on backend files
+  assert.equal(evaluatePrGates(makePr({ files: ["src/pages/index.astro"] })).isFrontend, true);
+  assert.equal(evaluatePrGates(makePr({ files: ["views/mail.hbs"] })).isFrontend, true);
+  assert.equal(evaluatePrGates(makePr({ files: ["src/console/public/app.js"] })).isFrontend, true);
+  assert.equal(evaluatePrGates(makePr({ files: ["app/services/billing.ts", "src/server.ts"] })).isFrontend, false);
+
+  // CI check truncation (>100 checks) triggers DATA_TRUNCATED gate
+  const checksTrunc = evaluatePrGates({
+    ...makePr(),
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              contexts: { pageInfo: { hasNextPage: true }, nodes: [] },
+            },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(checksTrunc.gatePassed, false);
+  assert.equal(checksTrunc.truncated.checks, true);
+  assert.ok(checksTrunc.warnings.some((w) => w.code === "DATA_TRUNCATED"));
+
+  // Installer links & cleanly uninstalls ~/.local/bin/pr-delivery
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "v240-inst-"));
+  const env = { ...process.env, PR_DELIVERY_HOME: fakeHome };
+  try {
+    execFileSync(INSTALL_SH, [], { env, encoding: "utf-8" });
+    const cliLink = path.join(fakeHome, ".local", "bin", "pr-delivery");
+    assert.equal(fs.lstatSync(cliLink).isSymbolicLink(), true);
+    execFileSync(INSTALL_SH, ["--check"], { env });
+    execFileSync(INSTALL_SH, ["--uninstall"], { env });
+    assert.equal(fs.existsSync(cliLink), false);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+
+  // Console graceful shutdown closes promptly even with an active keep-alive connection
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v240-shut-"));
+  const cfgPath = path.join(tmp, "config.json");
+  const { server, runner } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const req = http.get(`http://127.0.0.1:${addr.port}/api/config`, { headers: { Connection: "keep-alive" } });
+  req.on("error", () => {});
+  await new Promise<void>((resolve) => req.once("response", (res) => { res.resume(); resolve(); }));
+  try {
+    const start = Date.now();
+    await new Promise<void>((resolve) => closeServerGracefully(server, runner, resolve));
+    assert.ok(Date.now() - start < 2000, "Server should close immediately without waiting on keep-alive sockets");
+  } finally {
+    req.destroy();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

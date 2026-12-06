@@ -146,7 +146,8 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
   const forbiddenFiles: string[] = [];
   const selfRepo = isSelfWorkflowRepo(gitRoot || root);
 
-  for (const { full, rel } of listCandidateFiles(root, gitRoot)) {
+  const candidates = listCandidateFiles(root, gitRoot);
+  for (const { full, rel } of candidates) {
     if (shouldSkipSelfTestFile(rel, selfRepo)) continue;
     const buf = fs.readFileSync(full);
     if (buf.length > 2 * 1024 * 1024 || isBinary(buf)) continue;
@@ -163,6 +164,12 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
     for (const f of tracked) {
       if (FORBIDDEN_FILE_RE.test(f) && !f.endsWith(".example")) {
         forbiddenFiles.push(f);
+      }
+    }
+  } else {
+    for (const { rel } of candidates) {
+      if (FORBIDDEN_FILE_RE.test(rel) && !rel.endsWith(".example")) {
+        forbiddenFiles.push(rel);
       }
     }
   }
