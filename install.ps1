@@ -104,6 +104,14 @@ function Do-Install {
     }
   }
   New-Item -ItemType Directory -Path $LocalBinDir -Force | Out-Null
+  if (Test-Path $CliShim) {
+    $existingShim = Get-Content -Path $CliShim -Raw -ErrorAction SilentlyContinue
+    if (-not ($existingShim -and $existingShim.Contains($BinSrc))) {
+      $shimBackup = "$CliShim.bak.$ts"
+      Move-Item $CliShim $shimBackup
+      Write-Host "[BACKUP] Preserved existing CLI shim at $CliShim -> $shimBackup"
+    }
+  }
   $shimContent = "@echo off`r`nnode `"$BinSrc`" %*`r`n"
   Set-Content -Path $CliShim -Value $shimContent -Encoding ASCII
   Write-Host "[OK] Created Windows CLI shim -> $CliShim"

@@ -399,6 +399,7 @@ export class VisualVerifyDriver {
   private navigatedUrls: string[] = [];
   private currentAppId: string | null = null;
   private injectedOriginStorage = new Set<string>();
+  private visitedOrigins = new Set<string>();
 
   constructor(
     page: Page,
@@ -474,16 +475,24 @@ export class VisualVerifyDriver {
     const targetUrl = routePath ? new URL(routePath, app.url).toString() : app.url;
     const prevApp = this.currentAppId ? this.envMeta?.apps?.[this.currentAppId] : null;
     const isSwitchingPortal = this.currentAppId !== cleanId;
+    const countAppsOnOrigin = (origin: string): number =>
+      Object.values(this.envMeta?.apps || {}).filter((a) => a.origin === origin).length;
+    const returningFromOtherOriginToShared =
+      Boolean(isSwitchingPortal && prevApp && prevApp.origin !== app.origin && this.visitedOrigins.has(app.origin) && countAppsOnOrigin(app.origin) > 1);
 
     if (isSwitchingPortal) {
       await this.page.context().clearCookies();
-      // If two apps share the exact same origin (e.g. path-routed deployed portals),
-      // clear current origin localStorage & seed markers so prior portal tokens cannot leak.
-      if (prevApp && prevApp.origin === app.origin) {
+      // If switching between portals sharing one origin (or leaving a shared origin for another origin),
+      // clear current origin localStorage & update __pr_delivery_active_app in sessionStorage so
+      // previously registered addInitScript hooks for other portals on that origin stay inert
+      // across A -> B -> A, A -> B -> public, and A -> B -> otherOrigin -> A round-trips.
+      if (prevApp && (prevApp.origin === app.origin || countAppsOnOrigin(prevApp.origin) > 1)) {
+        const nextActiveToken = prevApp.origin === app.origin ? cleanId : "__inactive__";
         try {
-          await this.page.evaluate(() => {
+          await this.page.evaluate((nextAppId: string) => {
             try {
               window.localStorage.clear();
+              window.sessionStorage.setItem("__pr_delivery_active_app", nextAppId);
               for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
                 const key = window.sessionStorage.key(i);
                 if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
@@ -493,16 +502,14 @@ export class VisualVerifyDriver {
             } catch {
               // ignore about:blank / restricted storage
             }
-          });
-          for (const k of [...this.injectedOriginStorage]) {
-            if (k.startsWith(`${app.origin}|`)) this.injectedOriginStorage.delete(k);
-          }
+          }, nextActiveToken);
         } catch {
           // ignore if page hasn't navigated yet
         }
       }
     }
 
+    let pendingOriginLocalStorage: Array<{ name: string; value: string }> = [];
     if (app.storageState) {
       const remapped = loadRemappedStorageState(app.storageState, app.origin, app.originalOrigin);
       const ctx = this.page.context();
@@ -510,14 +517,17 @@ export class VisualVerifyDriver {
         await ctx.addCookies(remapped.cookies);
       }
       const originEntry = remapped.origins.find((o) => o.origin === app.origin);
-      const storageKey = `${app.origin}|${path.resolve(app.storageState)}`;
+      pendingOriginLocalStorage = originEntry?.localStorage || [];
+      const storageKey = `${app.origin}|${cleanId}|${path.resolve(app.storageState)}`;
       if (originEntry?.localStorage?.length && !this.injectedOriginStorage.has(storageKey)) {
         this.injectedOriginStorage.add(storageKey);
         const items = originEntry.localStorage;
         await this.page.addInitScript(
-          ({ expectedOrigin, seedFlag, entries }) => {
+          ({ expectedOrigin, targetAppId, seedFlag, entries }) => {
             if (window.location.origin === expectedOrigin) {
               try {
+                const activeApp = window.sessionStorage.getItem("__pr_delivery_active_app");
+                if (activeApp && activeApp !== targetAppId) return;
                 if (window.sessionStorage.getItem(seedFlag) === "1") return;
                 for (const item of entries) {
                   window.localStorage.setItem(item.name, item.value);
@@ -528,13 +538,42 @@ export class VisualVerifyDriver {
               }
             }
           },
-          { expectedOrigin: app.origin, seedFlag: `__pr_delivery_ls_seeded_${cleanId}`, entries: items }
+          {
+            expectedOrigin: app.origin,
+            targetAppId: cleanId,
+            seedFlag: `__pr_delivery_ls_seeded_${cleanId}`,
+            entries: items,
+          }
         );
       }
     }
 
     this.currentAppId = cleanId;
     await this.page.goto(targetUrl, { waitUntil });
+    if (returningFromOtherOriginToShared) {
+      try {
+        await this.page.evaluate((nextAppId: string) => {
+          try {
+            window.localStorage.clear();
+            window.sessionStorage.setItem("__pr_delivery_active_app", nextAppId);
+            for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+              const key = window.sessionStorage.key(i);
+              if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
+                window.sessionStorage.removeItem(key);
+              }
+            }
+          } catch {
+            // ignore restricted storage
+          }
+        }, cleanId);
+      } catch {
+        // ignore evaluate failures
+      }
+      if (pendingOriginLocalStorage.length > 0) {
+        await this.page.goto(targetUrl, { waitUntil });
+      }
+    }
+    this.visitedOrigins.add(app.origin);
     await this.step(`APP:${cleanId.toUpperCase()}`, `Switched portal -> ${cleanId} (${targetUrl})`, 350);
     return targetUrl;
   }

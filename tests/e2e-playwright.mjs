@@ -422,3 +422,87 @@ test("E2E (Playwright): Delivery Console live UI smoke test (4 tabs, multi-app b
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("E2E (Playwright): Same-origin path-routed switchApp round-trip (adv -> admin -> adv -> public) has zero localStorage leak", async () => {
+  const http = await import("node:http");
+  const { VisualVerifyDriver, loadRemappedStorageState } = await import("../dist/src/visual-driver.js");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "e2e-sameorigin-"));
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><body>
+      <div id="path">${req.url}</div>
+      <div id="ls-dump"></div>
+      <script>
+        const dump = {};
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          dump[k] = localStorage.getItem(k);
+        }
+        document.getElementById("ls-dump").textContent = JSON.stringify(dump);
+      </script>
+    </body></html>`);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+
+  const advAuth = path.join(tmp, "adv.auth.json");
+  const adminAuth = path.join(tmp, "admin.auth.json");
+  fs.writeFileSync(
+    advAuth,
+    JSON.stringify({
+      cookies: [],
+      origins: [{ origin, localStorage: [{ name: "role", value: "adv" }, { name: "adv_key", value: "A1" }] }],
+    }),
+    "utf-8"
+  );
+  fs.writeFileSync(
+    adminAuth,
+    JSON.stringify({
+      cookies: [],
+      origins: [{ origin, localStorage: [{ name: "role", value: "admin" }, { name: "admin_key", value: "B2" }] }],
+    }),
+    "utf-8"
+  );
+
+  const playwright = await import("playwright-core");
+  const browser = await launchBrowser(playwright, { headless: true });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      storageState: loadRemappedStorageState(advAuth, origin, origin),
+    });
+    const page = await context.newPage();
+    const driver = new VisualVerifyDriver(page, {
+      outDir: path.join(tmp, "ev"),
+      envMeta: {
+        envMode: "deployed",
+        feUrl: `${origin}/adv`,
+        beUrl: origin,
+        expectedApiOrigin: origin,
+        apps: {
+          adv: { id: "adv", url: `${origin}/adv`, origin, storageState: advAuth },
+          admin: { id: "admin", url: `${origin}/admin`, origin, storageState: adminAuth },
+          public: { id: "public", url: `${origin}/public`, origin },
+        },
+      },
+    });
+    await driver.init();
+    await page.goto(`${origin}/adv`, { waitUntil: "networkidle" });
+    assert.deepEqual(JSON.parse(await page.locator("#ls-dump").textContent()), { role: "adv", adv_key: "A1" });
+
+    await driver.switchApp("admin", { waitUntil: "networkidle" });
+    assert.deepEqual(JSON.parse(await page.locator("#ls-dump").textContent()), { role: "admin", admin_key: "B2" });
+
+    await driver.switchApp("adv", { waitUntil: "networkidle" });
+    assert.deepEqual(JSON.parse(await page.locator("#ls-dump").textContent()), { role: "adv", adv_key: "A1" });
+
+    await driver.switchApp("public", { waitUntil: "networkidle" });
+    assert.deepEqual(JSON.parse(await page.locator("#ls-dump").textContent()), {});
+
+    await context.close();
+  } finally {
+    await browser.close();
+    await new Promise((r) => srv.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

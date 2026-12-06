@@ -12,6 +12,12 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.6` — 2026-12-06 (Same-Origin Round-Trip Auth Isolation, Windows `CommandLine` Port Guard & `install.ps1` Shim Backup)
+- `src/visual-driver.ts`: Scoped `switchApp()` same-origin `addInitScript` hooks by `__pr_delivery_active_app` in `sessionStorage` and deduplicated per `(origin, appId, storageState)` so round-trip switches (`A -> B -> A -> public`) on path-routed portals sharing one origin never leak stale `localStorage` keys or accumulate duplicate hooks.
+- `src/env-orchestrator.ts`: Added `isWindowsCommandLineMatchingCwd()` + Windows `Get-CimInstance Win32_Process` `CommandLine` fallback in `strict` mode (recognizing locally started Windows servers from the expected workspace and surfacing a clear Windows hint when blocked).
+- `install.ps1`: Preserved pre-existing non-managed `pr-delivery.cmd` shims via timestamped `.bak.<ts>` backup before writing the repo shim.
+- `tests/all.test.ts` & `tests/e2e-playwright.mjs`: Added unit + real Chromium E2E tests verifying same-origin `adv -> admin -> adv -> public` isolation (41 unit/integration tests + 3 Playwright E2E tests).
+
 ### `v2.6.5` — 2026-12-06 (Windows 8.3 Short-Path Canonicalization Fix Caught by Live Windows CI)
 - `src/security-scan.ts` & `src/env-orchestrator.ts`: Switched `canonicalPath()` / `canonicalPathSafe()` to `fs.realpathSync.native()` so Windows 8.3 short paths (e.g. `RUNNER~1` vs `runneradmin` from `git rev-parse --show-toplevel`) resolve to identical canonical paths instead of breaking `path.relative()` on Windows.
 

@@ -90,7 +90,7 @@ yarn install && yarn setup:video
 # (Nếu `pr-delivery` chưa có trong PATH, thêm ~/.local/bin vào PATH trong ~/.zshrc hoặc ~/.bashrc)
 export PATH="$HOME/.local/bin:$PATH"
 
-# 3. Tự kiểm tra môi trường: typecheck + 40 tests + OpenSpec + security scan
+# 3. Tự kiểm tra môi trường: typecheck + 41 tests + OpenSpec + security scan
 yarn typecheck && yarn test && yarn security
 ```
 
@@ -143,7 +143,7 @@ Mở repo project của bạn (`frontend-repo` hoặc `backend-repo`), mở chat
 | :--- | :--- |
 | Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
 | Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
-| Chạy toàn bộ 40 bộ test tự động | `yarn test` |
+| Chạy toàn bộ 41 bộ test tự động | `yarn test` |
 | Chạy Real Playwright E2E (3-server Multi-App + Console UI) | `yarn test:e2e` |
 | Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
 | Fetch / tải attachments / comment Backlog ticket | `pr-delivery ticket <BACKLOG_URL \| ISSUE_KEY> [--attachments-dir <dir>] [--comment "<text>"]` |
@@ -175,7 +175,7 @@ ai-pr-delivery-workflow/
 ├── prompts/                    # 5 prompt templates theo từng bước
 ├── docs/                       # Mermaid diagram, Automation Catalog (9/10) & screenshots
 ├── examples/                   # OpenSpec sample & isolated full-stack demo sandbox
-├── tests/all.test.ts           # 40 typed unit & property-based tests (GitHub Actions CI)
+├── tests/all.test.ts           # 41 typed unit & property-based tests (GitHub Actions CI)
 ├── install.sh / install.ps1    # Safe installers for macOS/Linux & Windows PowerShell
 └── tsconfig.json / yarn.lock   # Strict TypeScript config & deterministic Yarn lockfile
 ```

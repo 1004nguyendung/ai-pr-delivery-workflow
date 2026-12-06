@@ -348,6 +348,46 @@ export function isPidInProcessGroup(pid: number, pgid: number): boolean {
   }
 }
 
+export function isWindowsCommandLineMatchingCwd(
+  commandLine: string | null | undefined,
+  expectedCwd: string | undefined
+): boolean {
+  if (!commandLine || !expectedCwd) return false;
+  const rawExpected = String(expectedCwd).trim();
+  const isWinStylePath = /^[A-Za-z]:[\\/]/.test(rawExpected);
+  const resolvedExpected =
+    isWinStylePath && process.platform !== "win32" ? rawExpected : canonicalPathSafe(rawExpected);
+  const normExpected = resolvedExpected.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (!normExpected || normExpected.length <= 3) return false;
+  const rootPath = isWinStylePath
+    ? `${normExpected.slice(0, 2)}`
+    : path.parse(resolvedExpected).root.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const homePath = canonicalPathSafe(os.homedir()).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  if (normExpected === rootPath || normExpected === homePath) return false;
+  const normCmd = String(commandLine).replace(/\\/g, "/").toLowerCase();
+  const escaped = normExpected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|["'\\s=])${escaped}(?:["'\\s/]|$)`).test(normCmd);
+}
+
+function inspectWindowsProcessCommandLine(pid: number): string | null {
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+      ],
+      { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000 }
+    ).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
 export function isCwdMatchingTarget(ownerCwd: string | null, expectedCwd: string | undefined): boolean {
   if (!expectedCwd) return true;
   if (!ownerCwd) return false;
@@ -726,14 +766,27 @@ export class EnvOrchestrator {
     const owners = expectedPort ? inspectPortOwners(expectedPort) : [];
     const owner = owners[0] ?? null;
     if (probe.ok) {
-      const foreignOwners = cwd ? owners.filter((o) => !isCwdMatchingTarget(o.cwd, cwd)) : [];
+      const foreignOwners = cwd
+        ? owners.filter((o) => {
+            if (isCwdMatchingTarget(o.cwd, cwd)) return false;
+            if (process.platform === "win32" && o.cwd === null) {
+              const cmdLine = inspectWindowsProcessCommandLine(o.pid);
+              if (isWindowsCommandLineMatchingCwd(cmdLine, cwd)) return false;
+            }
+            return true;
+          })
+        : [];
       if (foreignOwners.length > 0 && expectedPort) {
         if (portPolicy === "replace") {
           await reclaimOccupiedPort(owners, expectedPort);
         } else if (!allowForeignPort) {
           const f = foreignOwners[0];
+          const winHint =
+            process.platform === "win32" && f.cwd === null
+              ? " (Windows netstat cannot read process working directories; pass --allow-foreign-port to reuse a manually started server, or use --port-policy ephemeral/replace.)"
+              : " Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.";
           throw new Error(
-            `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${f.pid} running from '${f.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}'). Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.`
+            `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${f.pid} running from '${f.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}').${winHint}`
           );
         } else {
           console.log(`[ENV OK] ${label} ready: ${healthUrl} (foreign pid ${foreignOwners[0].pid} allowed via --allow-foreign-port)`);

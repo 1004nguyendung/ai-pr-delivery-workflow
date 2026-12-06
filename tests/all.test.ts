@@ -40,6 +40,7 @@ import {
   isCwdMatchingTarget,
   isLocalUrl,
   isStaticAssetFetch,
+  isWindowsCommandLineMatchingCwd,
   recommendEnvMode,
   validateEnvConfig,
 } from "../src/env-orchestrator.js";
@@ -2936,6 +2937,228 @@ test("Regression (v2.6.2): Loopback cookie domain remap, exception-safe prepare(
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       await new Promise<void>((r) => liveBe.close(() => r()));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.6.6): Same-origin switchApp round-trip isolation, Windows CommandLine cwd matcher & install.ps1 shim backup", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v266-regression-"));
+  try {
+    // 1. Windows CommandLine cwd matching (used when netstat cannot expose cwd on win32)
+    assert.equal(
+      isWindowsCommandLineMatchingCwd(
+        `"C:\\Program Files\\nodejs\\node.exe" "C:\\work\\my-app\\node_modules\\vite\\bin\\vite.js" --port 3000`,
+        "C:\\work\\my-app"
+      ),
+      true,
+      "Should match process running script inside expected Windows repo"
+    );
+    assert.equal(
+      isWindowsCommandLineMatchingCwd(
+        `node.exe C:/work/my-app/server.js`,
+        "C:\\work\\my-app"
+      ),
+      true,
+      "Should match forward-slash normalized Windows paths"
+    );
+    assert.equal(
+      isWindowsCommandLineMatchingCwd(
+        `"C:\\Program Files\\nodejs\\node.exe" "C:\\work\\my-app-v2\\node_modules\\vite\\bin\\vite.js"`,
+        "C:\\work\\my-app"
+      ),
+      false,
+      "Must reject prefix-similar sibling repository (my-app-v2 vs my-app)"
+    );
+    assert.equal(
+      isWindowsCommandLineMatchingCwd(
+        `"C:\\Program Files\\nodejs\\node.exe" "C:\\work\\other\\index.js"`,
+        "C:\\"
+      ),
+      false,
+      "Must reject drive root as expected cwd"
+    );
+    assert.equal(isWindowsCommandLineMatchingCwd(null, "C:\\work\\my-app"), false);
+    assert.equal(isWindowsCommandLineMatchingCwd("", "C:\\work\\my-app"), false);
+
+    // 2. Same-origin switchApp round-trip (advertiser -> admin -> advertiser -> admin -> public)
+    // Simulates real Playwright behavior where EVERY previously registered addInitScript runs on every page.goto()!
+    const advAuth = path.join(tmp, "adv-auth.json");
+    const adminAuth = path.join(tmp, "admin-auth.json");
+    fs.writeFileSync(
+      advAuth,
+      JSON.stringify({
+        cookies: [{ name: "adv_sid", value: "1", domain: "app.example.com", path: "/" }],
+        origins: [
+          {
+            origin: "https://app.example.com",
+            localStorage: [
+              { name: "role", value: "advertiser" },
+              { name: "adv_only", value: "adv-secret" },
+            ],
+          },
+        ],
+      })
+    );
+    fs.writeFileSync(
+      adminAuth,
+      JSON.stringify({
+        cookies: [{ name: "admin_sid", value: "2", domain: "app.example.com", path: "/" }],
+        origins: [
+          {
+            origin: "https://app.example.com",
+            localStorage: [
+              { name: "role", value: "admin" },
+              { name: "admin_only", value: "admin-secret" },
+            ],
+          },
+        ],
+      })
+    );
+
+    const lsStore = new Map<string, string>();
+    const ssStore = new Map<string, string>();
+    const makeStorage = (store: Map<string, string>) => ({
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    });
+
+    const registeredInitScripts: Array<{ fn: (...a: unknown[]) => unknown; arg: unknown }> = [];
+    let currentUrl = "about:blank";
+    const runWithWindowMock = <T>(fn: (...a: unknown[]) => T, arg?: unknown): T => {
+      const prevWindow = (globalThis as Record<string, unknown>).window;
+      (globalThis as Record<string, unknown>).window = {
+        location: { origin: currentUrl.startsWith("http") ? new URL(currentUrl).origin : "null" },
+        localStorage: makeStorage(lsStore),
+        sessionStorage: makeStorage(ssStore),
+      };
+      try {
+        return fn(arg);
+      } finally {
+        if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+        else (globalThis as Record<string, unknown>).window = prevWindow;
+      }
+    };
+
+    const mockPage = {
+      url: () => currentUrl,
+      context: () => ({
+        clearCookies: async () => {},
+        addCookies: async () => {},
+        close: async () => {},
+      }),
+      addInitScript: async (fn: (...a: unknown[]) => unknown, arg: unknown) => {
+        if (typeof fn === "string" || String(fn).includes("__ai_verify")) return;
+        registeredInitScripts.push({ fn, arg });
+      },
+      evaluate: async (fn: (...a: unknown[]) => unknown, arg?: unknown) => {
+        if (typeof fn === "string" || String(fn).includes("__ai_verify") || String(fn).includes("__aiVerify")) return;
+        return runWithWindowMock(fn, arg);
+      },
+      waitForTimeout: async () => {},
+      goto: async (targetUrl: string) => {
+        currentUrl = targetUrl;
+        for (const s of registeredInitScripts) {
+          runWithWindowMock(s.fn, s.arg);
+        }
+      },
+      on: () => {},
+      mainFrame: () => ({}),
+      video: () => null,
+    };
+
+    const roundTripDriver = new VisualVerifyDriver(mockPage as never, {
+      outDir: path.join(tmp, "out"),
+      envMeta: {
+        envMode: "deployed",
+        feUrl: "https://app.example.com/advertiser",
+        beUrl: "https://app.example.com",
+        expectedApiOrigin: "https://app.example.com",
+        apps: {
+          advertiser: {
+            id: "advertiser",
+            url: "https://app.example.com/advertiser",
+            origin: "https://app.example.com",
+            storageState: advAuth,
+          },
+          admin: {
+            id: "admin",
+            url: "https://app.example.com/admin",
+            origin: "https://app.example.com",
+            storageState: adminAuth,
+          },
+          public: {
+            id: "public",
+            url: "https://app.example.com/public",
+            origin: "https://app.example.com",
+            storageState: "",
+          },
+        },
+      },
+    });
+
+    await roundTripDriver.switchApp("advertiser");
+    assert.equal(lsStore.get("role"), "advertiser");
+    assert.equal(lsStore.get("adv_only"), "adv-secret");
+    assert.equal(lsStore.get("admin_only"), undefined);
+    assert.equal(registeredInitScripts.length, 1);
+
+    await roundTripDriver.switchApp("admin");
+    assert.equal(lsStore.get("role"), "admin");
+    assert.equal(lsStore.get("admin_only"), "admin-secret");
+    assert.equal(lsStore.get("adv_only"), undefined, "advertiser keys must not leak into admin");
+    assert.equal(registeredInitScripts.length, 2);
+
+    // Round-trip back to advertiser -> MUST NOT stack another initScript and MUST NOT leak admin_only!
+    await roundTripDriver.switchApp("advertiser");
+    assert.equal(lsStore.get("role"), "advertiser");
+    assert.equal(lsStore.get("adv_only"), "adv-secret");
+    assert.equal(lsStore.get("admin_only"), undefined, "admin initScript must stay inert after switching back to advertiser");
+    assert.equal(registeredInitScripts.length, 2, "Must not register duplicate addInitScript on round-trip");
+
+    // Round-trip again to admin -> still clean & zero script accumulation
+    await roundTripDriver.switchApp("admin");
+    assert.equal(lsStore.get("role"), "admin");
+    assert.equal(lsStore.get("admin_only"), "admin-secret");
+    assert.equal(lsStore.get("adv_only"), undefined);
+    assert.equal(registeredInitScripts.length, 2);
+
+    // Switch to unauthenticated public portal on same origin -> localStorage must be completely empty!
+    await roundTripDriver.switchApp("public");
+    assert.equal(lsStore.size, 0, "Public same-origin portal must start with clean localStorage (no leaked auth initScripts)");
+    assert.equal(registeredInitScripts.length, 2);
+
+    // 3. install.ps1 backs up pre-existing non-managed pr-delivery.cmd shim before overwriting
+    const installPs1 = fs.readFileSync(path.join(REPO_ROOT, "install.ps1"), "utf8");
+    assert.match(installPs1, /Preserved existing CLI shim at \$CliShim/, "install.ps1 must back up pre-existing CLI shim");
+    assert.match(installPs1, /\$CliShim\.bak\.\$ts/, "install.ps1 must use timestamped .bak suffix for shim backup");
+
+    if (process.platform === "win32") {
+      const fakeHome = path.join(tmp, "ps-home");
+      const binDir = path.join(fakeHome, ".local", "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      const existingShim = path.join(binDir, "pr-delivery.cmd");
+      fs.writeFileSync(existingShim, "@echo custom-user-shim\r\n");
+      execFileSync(
+        "powershell",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(REPO_ROOT, "install.ps1"), "-Yes", "-Agents", "codex"],
+        {
+          env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome },
+          stdio: "pipe",
+        }
+      );
+      const binEntries = fs.readdirSync(binDir);
+      assert.ok(
+        binEntries.some((f) => f.startsWith("pr-delivery.cmd.bak.")),
+        `Expected timestamped backup of pre-existing pr-delivery.cmd in ${binEntries.join(", ")}`
+      );
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
