@@ -12,6 +12,9 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.5` — 2026-12-06 (Windows 8.3 Short-Path Canonicalization Fix Caught by Live Windows CI)
+- `src/security-scan.ts` & `src/env-orchestrator.ts`: Switched `canonicalPath()` / `canonicalPathSafe()` to `fs.realpathSync.native()` so Windows 8.3 short paths (e.g. `RUNNER~1` vs `runneradmin` from `git rev-parse --show-toplevel`) resolve to identical canonical paths instead of breaking `path.relative()` on Windows.
+
 ### `v2.6.4` — 2026-12-06 (Windows Process-Tree Teardown Fix Caught by Live Windows CI)
 - `src/env-orchestrator.ts` & `src/console/runner.ts`: Fixed Windows child-process leak caught by `windows-latest` CI — calling `child.kill("SIGTERM")` on `cmd.exe` shell children killed only `cmd.exe` and orphaned grandchild servers (leaving ports bound and locking directories with `EBUSY`). On `win32`, `teardown()` and `_stopJobInternal()` now always tree-kill via `taskkill /PID <pid> /T /F` so zero ports/processes leak.
 - `tests/all.test.ts`: Enabled `inspectPortOwners(bePort)` zero-leak assertion on Windows as well as POSIX.

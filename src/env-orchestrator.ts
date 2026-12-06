@@ -218,7 +218,7 @@ function canonicalPathSafe(p: string | undefined): string {
   if (!p) return "";
   const abs = path.resolve(p);
   try {
-    return fs.realpathSync(abs);
+    return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
   } catch {
     return abs;
   }

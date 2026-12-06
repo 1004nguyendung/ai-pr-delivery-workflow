@@ -51,7 +51,7 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
 function canonicalPath(p: string): string {
   const abs = path.resolve(p);
   try {
-    return fs.realpathSync(abs);
+    return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
   } catch {
     return abs;
   }
