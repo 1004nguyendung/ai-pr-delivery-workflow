@@ -54,6 +54,7 @@ export interface NormalizedTicket {
   description: string;
   attachments?: TicketAttachment[];
   childIssues?: TicketChildIssue[];
+  childIssuesTruncated?: boolean;
   comments?: TicketComment[];
   commentsTruncated?: boolean;
 }
@@ -227,7 +228,9 @@ async function fetchAllBacklogComments(
     }
 
     if (batch.length < pageSize || added === 0 || lastId === undefined) break;
-    minId = lastId + 1;
+    // Pass lastId (not lastId + 1) so both exclusive (> minId) and inclusive (>= minId) API behavior
+    // never skips a comment; seenIds handles any boundary overlap cleanly.
+    minId = lastId;
     if (page === maxPages - 1) truncated = true;
   }
 
@@ -290,11 +293,13 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
   ]);
   const rawComments = commentPage.comments;
 
-  let childIssues: TicketChildIssue[] = [];
+  const childIssues: TicketChildIssue[] = [];
+  let childIssuesTruncated = false;
   if (issue?.id) {
-    try {
-      const pageSize = 100;
-      for (let page = 0; page < 2; page++) {
+    const pageSize = 100;
+    const maxChildPages = 3;
+    for (let page = 0; page < maxChildPages; page++) {
+      try {
         const kids = await backlogGetJson<BacklogApiIssue[]>(spaceOrigin, "/api/v2/issues", apiKey, {
           "parentIssueId[]": [issue.id],
           count: pageSize,
@@ -311,9 +316,10 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
           });
         }
         if (kids.length < pageSize) break;
+        if (page === maxChildPages - 1) childIssuesTruncated = true;
+      } catch {
+        break;
       }
-    } catch {
-      childIssues = [];
     }
   }
 
@@ -357,6 +363,7 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
       size: a.size,
     })),
     childIssues,
+    childIssuesTruncated,
     comments,
     commentsTruncated: commentPage.truncated,
   };

@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import type { Page } from "playwright-core";
 
-import { loadConfig } from "./console/config-store.js";
+import { defaultEvidenceRoot, getActiveProfile, loadConfig } from "./console/config-store.js";
 import { startConsoleServer } from "./console/server.js";
 import { EnvOrchestrator, type ValidatedEnvConfig } from "./env-orchestrator.js";
 import {
@@ -48,8 +48,11 @@ const CLI_OPTIONS = {
   headed: { type: "boolean", default: false },
   "require-api-calls": { type: "boolean", default: false },
   "allow-5xx": { type: "boolean", default: false },
+  "allow-failed-ac": { type: "boolean", default: false },
   "skip-specs": { type: "boolean", default: false },
+  resolve: { type: "boolean", default: false },
   "env-mode": { type: "string" },
+  "ignore-origin": { type: "string" },
   url: { type: "string" },
   "fe-url": { type: "string" },
   "be-url": { type: "string" },
@@ -91,8 +94,11 @@ type CliFlags = {
   headed?: boolean;
   "require-api-calls"?: boolean;
   "allow-5xx"?: boolean;
+  "allow-failed-ac"?: boolean;
   "skip-specs"?: boolean;
+  resolve?: boolean;
   "env-mode"?: string;
+  "ignore-origin"?: string;
   url?: string;
   "fe-url"?: string;
   "be-url"?: string;
@@ -136,15 +142,16 @@ function printHelp(): void {
 Usage:
   pr-delivery ticket <BACKLOG_URL | ISSUE_KEY> [--space <host>] [--comment "<text>" | --comment-file <path>] [--json]
   pr-delivery intake <PR_URL | owner/repo pr_number> [--strict] [--json]
-  pr-delivery reply --thread-id <PRRT_...> --body "<text>" [--hostname <ghes-host>] [--json]
+  pr-delivery reply --thread-id <PRRT_...> --body "<text>" [--resolve] [--hostname <ghes-host>] [--json]
   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> \\
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
-    [--storage-state <site.auth.json>] [--require-api-calls] [--allow-5xx] [--auto-log-task <ref>] --out-dir <dir> [--headed]
+    [--storage-state <site.auth.json>] [--ignore-origin <csv-origins>] \\
+    [--require-api-calls] [--allow-5xx] [--allow-failed-ac] [--auto-log-task <ref>] [--out-dir <dir>] [--headed]
   pr-delivery openspec <list|validate|scaffold|init-local|archive> [changeId] [--project <dir>] [--out <verify.mjs>] [--skip-specs] [--json]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
-  pr-delivery security [--staged] [--auto-log-task <ref>] [dir]
+  pr-delivery security [--staged] [--json] [--auto-log-task <ref>] [dir]
   pr-delivery log --summary [--json] [--log-file <path>]
   pr-delivery log --task <ref> --type <FE|BE|FULLSTACK> --mode <mode> \\
     --baseline-min <n> --duration-min <n> --steps-auto <0-10> --status <PASS|FAIL> --note "<text>"
@@ -228,11 +235,13 @@ async function cmdReply(flags: CliFlags): Promise<void> {
     threadId: flags["thread-id"] || "",
     body: flags.body || "",
     hostname: flags.hostname,
+    resolve: Boolean(flags.resolve),
   });
   if (flags.json) {
     console.log(JSON.stringify(res, null, 2));
   } else {
-    console.log(`[PASS] Replied to review thread -> ${res.url || res.id}`);
+    const resolvedNote = res.resolved ? " (resolved)" : "";
+    console.log(`[PASS] Replied to review thread${resolvedNote} -> ${res.url || res.id}`);
   }
 }
 
@@ -241,12 +250,18 @@ async function cmdSecurity(positional: string[], flags: CliFlags): Promise<void>
   if (!fs.existsSync(target)) {
     throw new Error(`Security scan target does not exist: ${target}`);
   }
-  console.log(`[PHASE] Running security hygiene scan (${flags.staged ? "staged" : "dir"}: ${target})`);
+  if (!flags.json) {
+    console.log(`[PHASE] Running security hygiene scan (${flags.staged ? "staged" : "dir"}: ${target})`);
+  }
   const res = flags.staged ? scanStagedDiff(target) : scanDirectory(target);
-  for (const f of res.findings) console.error(`[FAIL] Potential ${f.rule} detected in ${f.file}:${f.line}`);
-  for (const ff of res.forbiddenFiles) console.error(`[FAIL] Forbidden secret/key/env file: ${ff}`);
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    for (const f of res.findings) console.error(`[FAIL] Potential ${f.rule} detected in ${f.file}:${f.line}`);
+    for (const ff of res.forbiddenFiles) console.error(`[FAIL] Forbidden secret/key/env file: ${ff}`);
+  }
   if (!res.passed) {
-    console.error("[BLOCKED] Security check failed.");
+    if (!flags.json) console.error("[BLOCKED] Security check failed.");
     await emitFailureAutoLog(
       flags,
       "security-scan",
@@ -254,7 +269,9 @@ async function cmdSecurity(positional: string[], flags: CliFlags): Promise<void>
     );
     process.exit(1);
   }
-  console.log("[PASS] Zero secret patterns or forbidden key/env files detected.");
+  if (!flags.json) {
+    console.log("[PASS] Zero secret patterns or forbidden key/env files detected.");
+  }
 }
 
 async function cmdLog(flags: CliFlags): Promise<void> {
@@ -315,7 +332,9 @@ async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void>
   }
 
   if (sub === "validate") {
-    console.log(`[PHASE] Running openspec validate --strict (${changeId || "all"})`);
+    if (!flags.json) {
+      console.log(`[PHASE] Running openspec validate --strict (${changeId || "all"})`);
+    }
     const res = validateOpenSpec(projectDir, changeId);
     if (flags.json) {
       console.log(JSON.stringify(res, null, 2));
@@ -323,7 +342,7 @@ async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void>
       console.log(res.raw || (res.passed ? "[PASS] OpenSpec strict validation passed." : "[FAIL] OpenSpec validation failed."));
     }
     if (!res.passed) process.exit(res.exitCode || 1);
-    console.log("[PASS] OpenSpec strict validation passed.");
+    if (!flags.json) console.log("[PASS] OpenSpec strict validation passed.");
     return;
   }
 
@@ -416,6 +435,13 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
   }
 }
 
+function parseCsvOrigins(raw: string | undefined): string[] {
+  return String(raw || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   const scriptPath = positional[0];
   if (!scriptPath) throw new Error("Usage: pr-delivery verify <script.mjs> --env-mode <mode> ...");
@@ -437,7 +463,18 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     beCwd: flags["be-cwd"],
   });
 
-  const outDir = flags["out-dir"] || "/tmp/pr-delivery-evidence/run";
+  let evidenceRoot = defaultEvidenceRoot();
+  let profileIgnoreOrigins: string[] = [];
+  try {
+    const cfg = loadConfig();
+    if (cfg.evidenceRoot) evidenceRoot = cfg.evidenceRoot;
+    profileIgnoreOrigins = parseCsvOrigins(getActiveProfile(cfg)?.ignoreOrigins);
+  } catch {
+    // Fall back to defaultEvidenceRoot if config cannot be read
+  }
+
+  const outDir = flags["out-dir"] || path.join(evidenceRoot, `cli-${Date.now()}`);
+  const ignoreOrigins = [...new Set([...profileIgnoreOrigins, ...parseCsvOrigins(flags["ignore-origin"])])];
   const storageState = flags["storage-state"];
   if (storageState && !fs.existsSync(storageState)) {
     throw new Error(`Storage state not found: ${storageState}. Run 'pr-delivery auth-save' first.`);
@@ -448,12 +485,37 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     throw new Error(`Script ${absScript} must export 'async function run(page, driver, env)'.`);
   }
 
+  let activeBrowser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
+  let signalCleaning = false;
+  const handleSignal = (sig: NodeJS.Signals): void => {
+    if (signalCleaning) return;
+    signalCleaning = true;
+    console.error(`[STOP] Received ${sig}; tearing down browser and managed process groups...`);
+    Promise.resolve()
+      .then(async () => {
+        if (activeBrowser) {
+          try {
+            await activeBrowser.close();
+          } catch {
+            // best-effort browser close
+          }
+        }
+        await orchestrator.teardown();
+      })
+      .finally(() => {
+        process.exit(sig === "SIGINT" ? 130 : 143);
+      });
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
+
   try {
     console.log(`[PHASE] Checking real target environment (${envMode})`);
     const envMeta = await orchestrator.prepare();
     console.log("[PHASE] Launching Playwright visual verification recorder");
     const playwright = await import("playwright-core");
     const browser = await launchBrowser(playwright, { headless: !flags.headed });
+    activeBrowser = browser;
     const viewport = { width: 1280, height: 720 };
     const context = await browser.newContext({
       viewport,
@@ -467,24 +529,34 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
       viewport,
       envMeta,
     });
+    let finalized = false;
     try {
       await driver.init();
       await mod.run(page, driver, envMeta);
+      finalized = true;
       const result = await driver.finalize(context, {
         requireApiCalls: Boolean(flags["require-api-calls"]),
         failOn5xx: !flags["allow-5xx"],
+        failOnFailedAc: !flags["allow-failed-ac"],
+        ignoreOrigins,
       });
       console.log("[PASS] Real-environment visual verification completed!");
       console.log("  Video:", result.videoPath);
       console.log("  Network Proof:", result.networkProofPath, `(${result.networkAudit?.totalApiCalls ?? 0} API calls)`);
       console.log("  Evidence Table:", result.tablePath);
     } catch (err) {
+      if (!finalized) {
+        await driver.flushOnError(context);
+      }
       await emitFailureAutoLog(flags, `verify:${envMode}`, err instanceof Error ? err.message : String(err));
       throw err;
     } finally {
+      activeBrowser = null;
       await browser.close();
     }
   } finally {
+    process.off("SIGINT", handleSignal);
+    process.off("SIGTERM", handleSignal);
     await orchestrator.teardown();
   }
 }
@@ -515,7 +587,12 @@ export async function runCli(argv = process.argv.slice(2)): Promise<void> {
   if (cmd === "auth-save") return cmdAuthSave(flags);
   if (cmd === "verify") return cmdVerify(rest, flags);
   if (cmd === "console") {
-    startConsoleServer(Number(flags.port || process.env.PORT || 4310));
+    const rawPort = flags.port ?? process.env.PORT ?? "4310";
+    const port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid --port '${rawPort}'. Expected an integer between 1 and 65535.`);
+    }
+    startConsoleServer(port);
     return;
   }
 

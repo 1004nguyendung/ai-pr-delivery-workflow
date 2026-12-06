@@ -4,7 +4,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -809,6 +809,217 @@ test("Regression (v2.3.1): OpenSpec parser handles RENAMED/BUT & archiveOpenSpec
     const archiveEntries = fs.readdirSync(path.join(tmp, "openspec", "changes", "archive"));
     assert.ok(archiveEntries.some((e) => e.includes("sample-arch")));
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 7. v2.3.2 Audit Hardening & Completeness Regressions ---
+test("Regression (v2.3.2): Security scanner catches prefixed/camelCase secrets, respects subdirs & --json; Usage log rejects Infinity", () => {
+  assert.ok(scanTextForSecrets('BACKLOG_API_KEY="AbCdEfGhIjKlMnOpQrSt"', "a.ts").length >= 1);
+  assert.ok(scanTextForSecrets("JWT_SECRET_KEY=AbCdEfGhIjKlMnOpQrSt", ".env.local").length >= 1);
+  assert.ok(scanTextForSecrets('const apiKey = "AbCdEfGhIjKlMnOpQrSt";', "b.ts").length >= 1);
+  assert.equal(scanTextForSecrets("const apiKey = process.env.BACKLOG_API_KEY;", "c.ts").length, 0);
+  assert.equal(scanTextForSecrets("backlogApiKey: config.integrations.backlogApiKey,", "d.ts").length, 0);
+
+  assert.throws(() =>
+    validateLogEntry({ task: "T-1", type: "FE", durationMin: Infinity, baselineMin: 10, stepsAuto: 9, status: "PASS" })
+  );
+  assert.throws(() =>
+    validateLogEntry({ task: "T-1", type: "FE", durationMin: 5, baselineMin: Infinity, stepsAuto: 9, status: "PASS" })
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sec-v232-"));
+  try {
+    execFileSync("git", ["-C", tmp, "init", "-q"]);
+    fs.writeFileSync(path.join(tmp, ".gitignore"), "sub/ignored.env\n");
+    fs.mkdirSync(path.join(tmp, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "sub", "ignored.env"), 'BACKLOG_API_KEY="AbCdEfGhIjKlMnOpQrSt"\n');
+    fs.writeFileSync(path.join(tmp, "sub", "clean.ts"), "export const ok = true;\n");
+
+    // Scanning a subdirectory MUST still respect repo root .gitignore
+    assert.equal(scanDirectory(path.join(tmp, "sub")).passed, true);
+
+    const secJsonOut = execFileSync("node", [CLI, "security", "--json", path.join(tmp, "sub")], { encoding: "utf-8" });
+    const parsedSec = JSON.parse(secJsonOut) as { passed: boolean; mode: string };
+    assert.equal(parsedSec.passed, true);
+    assert.equal(parsedSec.mode, "dir");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.3.2): openspec validate --json valid, --port validated, protocol guards, custom ignoreOrigins & SIGTERM teardown", async () => {
+  // openspec validate --json must output strictly parseable JSON
+  const rawJson = execFileSync("node", [CLI, "openspec", "validate", "--json"], {
+    cwd: REPO_ROOT,
+    encoding: "utf-8",
+  });
+  const parsedVal = JSON.parse(rawJson) as { passed: boolean; changeId: string };
+  assert.equal(parsedVal.passed, true);
+
+  // Invalid console port must be rejected explicitly
+  assert.throws(
+    () => execFileSync("node", [CLI, "console", "--port", "abc"], { stdio: ["ignore", "pipe", "pipe"] }),
+    /Invalid --port/
+  );
+
+  // Non-http(s) protocols must be rejected in ALL modes (both feUrl and beUrl)
+  assert.throws(() =>
+    validateEnvConfig({ envMode: "fe-local-be-dev", feUrl: "http://localhost:5173", beUrl: "file:///etc/passwd" })
+  );
+  assert.throws(() =>
+    validateEnvConfig({ envMode: "deployed", feUrl: "https://app.example.com", beUrl: "ftp://bad.example.com" })
+  );
+  assert.throws(() =>
+    validateEnvConfig({ envMode: "fullstack-local", feUrl: "http://localhost:5173", beUrl: "ftp://localhost:8080" })
+  );
+
+  // Custom ignoreOrigins supports full origin, hostname, and parent domain
+  const customIgnored = auditNetworkOrigin(
+    [
+      { method: "POST", origin: "https://sub.auth0.com", pathname: "/oauth/token", isApi: true, status: 200 },
+      { method: "GET", origin: "http://localhost:8080", pathname: "/api/me", isApi: true, status: 200 },
+    ],
+    {
+      envMode: "fullstack-local",
+      expectedApiOrigin: "http://localhost:8080",
+      feOrigin: "http://localhost:5173",
+      requireApiCalls: true,
+      ignoreOrigins: ["auth0.com"],
+    }
+  );
+  assert.equal(customIgnored.ignoredThirdPartyCount, 1);
+  assert.equal(customIgnored.totalApiCalls, 1);
+  assert.equal(customIgnored.originValid, true);
+
+  // SIGTERM to `pr-delivery verify` MUST tear down spawned detached BE child (zero zombie ports)
+  if (process.platform !== "win32") {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sigterm-verify-"));
+    const pidFile = path.join(tmp, "be.pid");
+    const dummyScript = path.join(tmp, "noop.mjs");
+    fs.writeFileSync(dummyScript, "export async function run() {}\n");
+    const beCmd = `node -e 'const fs=require("fs"); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'`;
+    const cliProc = spawn(
+      "node",
+      [
+        CLI,
+        "verify",
+        dummyScript,
+        "--env-mode",
+        "fullstack-local",
+        "--fe-url",
+        "http://127.0.0.1:59981",
+        "--be-url",
+        "http://127.0.0.1:59982",
+        "--be-cmd",
+        beCmd,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    try {
+      const deadline = Date.now() + 4000;
+      while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(fs.existsSync(pidFile), "Spawned BE child should write its PID");
+      const bePid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+      assert.ok(bePid > 0);
+
+      cliProc.kill("SIGTERM");
+      await new Promise<void>((resolve) => cliProc.once("exit", () => resolve()));
+      await new Promise((r) => setTimeout(r, 250));
+
+      let stillAlive = true;
+      try {
+        process.kill(bePid, 0);
+      } catch {
+        stillAlive = false;
+      }
+      assert.equal(stillAlive, false, `Detached BE child pid ${bePid} leaked after SIGTERM to pr-delivery verify!`);
+    } finally {
+      try {
+        cliProc.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test("Regression (v2.3.2): PR DATA_TRUNCATED + dual warnings, OpenSpec step variants, evidence note & Console openspec-scaffold", async () => {
+  const truncatedReport = evaluatePrGates({
+    ...makePr(),
+    truncated: { files: true, reviewThreads: false },
+  });
+  assert.equal(truncatedReport.gatePassed, false);
+  assert.equal(truncatedReport.truncated.files, true);
+  assert.ok(truncatedReport.warnings.some((w) => w.code === "DATA_TRUNCATED"));
+
+  const dualReport = evaluatePrGates({
+    ...makePr({
+      threads: [
+        {
+          id: "PRRT_1",
+          isResolved: false,
+          isOutdated: false,
+          path: "src/a.ts",
+          line: 10,
+          comments: { totalCount: 1, nodes: [{ author: { login: "rev" }, body: "fix" }] },
+        },
+      ],
+    }),
+    reviewDecision: "CHANGES_REQUESTED",
+  });
+  assert.ok(dualReport.warnings.some((w) => w.code === "UNRESOLVED_THREADS"));
+  assert.ok(dualReport.warnings.some((w) => w.code === "CHANGES_REQUESTED"));
+
+  const variants = parseOpenSpec(`## ADDED Requirements
+### Requirement: Step Syntax Variants
+#### Scenario: Accepts bold, colon, and plain keywords
+- **GIVEN:** a starting state
+- **WHEN**: the user acts
+- THEN the result appears
+`);
+  assert.equal(variants.length, 1);
+  assert.deepEqual(
+    variants[0].steps.map((s) => s.keyword),
+    ["GIVEN", "WHEN", "THEN"]
+  );
+
+  const md = buildEvidenceTableMarkdown({
+    title: "T",
+    videoFile: "demo.mp4",
+    captures: [{ acId: "AC-1", caption: "Works", passed: true, relativePath: "AC-1.png" }],
+  });
+  assert.match(md, /upload\/drag-and-drop/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-v232-"));
+  const cfgPath = path.join(tmp, "config.json");
+  const { server } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const osData = (await (await fetch(`${base}/api/openspec`)).json()) as { isWorkflowSelfRepo: boolean };
+    assert.equal(osData.isWorkflowSelfRepo, true);
+
+    const outScript = path.join(tmp, "scaffolded.mjs");
+    const runRes = await fetch(`${base}/api/jobs/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "openspec-scaffold",
+        params: { changeId: "visual-evidence-board", outPath: outScript },
+      }),
+    });
+    assert.equal(runRes.status, 201);
+    const { job } = (await runRes.json()) as { job: { id: string } };
+    const sse = await (await fetch(`${base}/api/jobs/${job.id}/stream`)).text();
+    assert.match(sse, /event: done/);
+    assert.equal(fs.existsSync(outScript), true);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

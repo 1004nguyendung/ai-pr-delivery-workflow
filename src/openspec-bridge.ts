@@ -72,10 +72,31 @@ export interface OpenSpecArchiveResult {
   report: unknown;
 }
 
+function resolveOpenSpecCommand(): { cmd: string; prefixArgs: string[] } {
+  const jsEntry = path.join(REPO_ROOT, "node_modules", "@fission-ai", "openspec", "bin", "openspec.js");
+  if (fs.existsSync(jsEntry)) {
+    return { cmd: process.execPath, prefixArgs: [jsEntry] };
+  }
+  const binName = process.platform === "win32" ? "openspec.cmd" : "openspec";
+  const localBin = path.join(REPO_ROOT, "node_modules", ".bin", binName);
+  if (fs.existsSync(localBin)) {
+    return { cmd: localBin, prefixArgs: [] };
+  }
+  return { cmd: binName, prefixArgs: [] };
+}
+
 export function resolveOpenSpecBin(): string {
-  const localBin = path.join(REPO_ROOT, "node_modules", ".bin", "openspec");
-  if (fs.existsSync(localBin)) return localBin;
-  return "openspec";
+  const { cmd, prefixArgs } = resolveOpenSpecCommand();
+  return prefixArgs[0] || cmd;
+}
+
+function execOpenSpec(args: string[], cwd: string): string {
+  const { cmd, prefixArgs } = resolveOpenSpecCommand();
+  return execFileSync(cmd, [...prefixArgs, ...args], {
+    cwd,
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 
 function walkSpecFiles(dir: string, acc: string[] = []): string[] {
@@ -187,7 +208,6 @@ export function validateOpenSpec(projectDir = process.cwd(), changeId: string | 
     throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
   }
 
-  const bin = resolveOpenSpecBin();
   const args = ["validate"];
   if (changeId) {
     args.push(changeId, "--type", "change");
@@ -199,11 +219,7 @@ export function validateOpenSpec(projectDir = process.cwd(), changeId: string | 
   let stdout = "";
   let exitCode = 0;
   try {
-    stdout = execFileSync(bin, args, {
-      cwd: root,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    stdout = execOpenSpec(args, root);
   } catch (err: unknown) {
     const e = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
     exitCode = e.status || 1;
@@ -269,12 +285,7 @@ export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocal
   const openspecDir = path.join(root, "openspec");
   const alreadyInitialized = fs.existsSync(openspecDir);
   if (!alreadyInitialized) {
-    const bin = resolveOpenSpecBin();
-    execFileSync(bin, ["init", "--tools", "none", "--no-animation", root], {
-      cwd: root,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    execOpenSpec(["init", "--tools", "none", "--no-animation", root], root);
   }
 
   let excludePath: string | null = null;
@@ -333,18 +344,13 @@ export function archiveOpenSpecChange(
     throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
   }
 
-  const bin = resolveOpenSpecBin();
   const args = ["archive", cleanId, "--yes", "--json"];
   if (skipSpecs) args.push("--skip-specs");
 
   let stdout = "";
   let exitCode = 0;
   try {
-    stdout = execFileSync(bin, args, {
-      cwd: root,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    stdout = execOpenSpec(args, root);
   } catch (err: unknown) {
     const e = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
     exitCode = e.status || 1;

@@ -38,8 +38,27 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "JWT", re: /\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\b/ },
   { name: "Bearer Header", re: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{16,}/i },
   { name: "Private Key Block", re: /BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY/ },
-  { name: "Hardcoded Secret Assignment", re: /\b(?:API_KEY|ACCESS_TOKEN|SECRET_KEY)\s*[:=]\s*["']?[A-Za-z0-9_/-]{16,}/ },
+  {
+    name: "Hardcoded Secret Assignment",
+    re: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_]*?(?:API_?KEY|ACCESS_?TOKEN|SECRET_?KEY|CLIENT_?SECRET))\s*[:=]\s*["'][A-Za-z0-9_/+=-]{16,}["']/i,
+  },
+  {
+    name: "Hardcoded Env Secret",
+    re: /\b[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\s*=\s*[A-Za-z0-9_/+=-]{16,}(?=\s|$|#)/,
+  },
 ];
+
+function resolveGitRoot(dir: string): string | null {
+  try {
+    const out = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return out ? path.resolve(out) : null;
+  } catch {
+    return null;
+  }
+}
 
 function isSelfWorkflowRepo(rootDir: string): boolean {
   const pkgPath = path.join(rootDir, "package.json");
@@ -97,17 +116,21 @@ function walkFiles(dir: string, rootDir: string, acc: Array<{ full: string; rel:
   return acc;
 }
 
-function listCandidateFiles(root: string): Array<{ full: string; rel: string }> {
-  if (fs.existsSync(path.join(root, ".git"))) {
+function listCandidateFiles(root: string, gitRoot: string | null): Array<{ full: string; rel: string }> {
+  if (gitRoot) {
     try {
-      const raw = execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+      const raw = execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."], {
         encoding: "utf-8",
         maxBuffer: GIT_MAX_BUFFER,
       });
       return raw
         .split("\0")
         .filter(Boolean)
-        .map((rel) => ({ full: path.join(root, rel), rel: rel.replace(/\\/g, "/") }))
+        .map((rel) => {
+          const full = path.resolve(root, rel);
+          const repoRel = path.relative(gitRoot, full).replace(/\\/g, "/");
+          return { full, rel: repoRel };
+        })
         .filter(({ full }) => fs.existsSync(full) && fs.statSync(full).isFile());
     } catch {
       // Fall back to filesystem walk if git ls-files fails
@@ -118,19 +141,20 @@ function listCandidateFiles(root: string): Array<{ full: string; rel: string }> 
 
 export function scanDirectory(targetDir: string): SecurityScanResult {
   const root = path.resolve(targetDir);
+  const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
-  const selfRepo = isSelfWorkflowRepo(root);
+  const selfRepo = isSelfWorkflowRepo(gitRoot || root);
 
-  for (const { full, rel } of listCandidateFiles(root)) {
+  for (const { full, rel } of listCandidateFiles(root, gitRoot)) {
     if (shouldSkipSelfTestFile(rel, selfRepo)) continue;
     const buf = fs.readFileSync(full);
     if (buf.length > 2 * 1024 * 1024 || isBinary(buf)) continue;
     findings.push(...scanTextForSecrets(buf.toString("utf-8"), rel));
   }
 
-  if (fs.existsSync(path.join(root, ".git"))) {
-    const tracked = execFileSync("git", ["-C", root, "ls-files"], {
+  if (gitRoot) {
+    const tracked = execFileSync("git", ["-C", root, "ls-files", "--", "."], {
       encoding: "utf-8",
       maxBuffer: GIT_MAX_BUFFER,
     })
@@ -154,11 +178,12 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
 
 export function scanStagedDiff(repoDir: string): SecurityScanResult {
   const root = path.resolve(repoDir);
+  const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
-  const selfRepo = isSelfWorkflowRepo(root);
+  const selfRepo = isSelfWorkflowRepo(gitRoot || root);
 
-  const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only"], {
+  const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only", "--", "."], {
     encoding: "utf-8",
     maxBuffer: GIT_MAX_BUFFER,
   })

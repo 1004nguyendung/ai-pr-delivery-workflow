@@ -68,8 +68,8 @@ export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAu
   if (!VALID_TYPES.has(String(type || "").toUpperCase())) {
     throw new Error(`--type must be one of ${[...VALID_TYPES].join(", ")}, got '${type}'.`);
   }
-  if (Number.isNaN(durationMin) || Number.isNaN(baselineMin) || durationMin < 0 || baselineMin < 0) {
-    throw new Error("--duration-min and --baseline-min must be numbers >= 0.");
+  if (!Number.isFinite(durationMin) || !Number.isFinite(baselineMin) || durationMin < 0 || baselineMin < 0) {
+    throw new Error("--duration-min and --baseline-min must be numbers >= 0 (finite).");
   }
   if (!Number.isInteger(stepsAuto) || stepsAuto < 0 || stepsAuto > 10) {
     throw new Error(`--steps-auto must be an integer between 0 and 10, got '${stepsAuto}'.`);
@@ -156,6 +156,19 @@ export function parseUsageLog(content: string): { rows: UsageLogRow[]; summary: 
   };
 }
 
+function resolveWebhookUrl(): string {
+  const fromEnv = (process.env.WORKFLOW_ERROR_WEBHOOK_URL || "").trim();
+  if (fromEnv) return fromEnv;
+  const cfgPath = process.env.PR_DELIVERY_CONFIG_FILE || path.join(os.homedir(), ".pr-delivery-config.json");
+  if (!fs.existsSync(cfgPath)) return "";
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as { webhookUrl?: string };
+    return String(parsed?.webhookUrl || "").trim();
+  } catch {
+    return "";
+  }
+}
+
 export async function appendUsageLog(
   entry: UsageLogInput,
   logFile = defaultUsageLogPath()
@@ -175,7 +188,7 @@ export async function appendUsageLog(
 
   if (String(entry.status).toUpperCase() !== "PASS") {
     console.error(`[ALERT] Workflow run FAILED for ${entry.task} (${entry.mode}): ${entry.note}`);
-    const webhook = (process.env.WORKFLOW_ERROR_WEBHOOK_URL || "").trim();
+    const webhook = resolveWebhookUrl();
     if (webhook) {
       try {
         await fetch(webhook, {
@@ -184,6 +197,7 @@ export async function appendUsageLog(
           body: JSON.stringify({
             text: `[PR-Delivery Workflow ALERT] Task \`${entry.task}\` FAILED (${entry.mode}): ${entry.note}`,
           }),
+          signal: AbortSignal.timeout(5000),
         });
       } catch (err) {
         console.error(`[WARN] Failed to deliver webhook alert: ${err instanceof Error ? err.message : String(err)}`);

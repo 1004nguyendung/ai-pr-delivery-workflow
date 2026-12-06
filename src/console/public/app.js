@@ -41,15 +41,15 @@ async function api(url, opts = {}) {
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const panels = [...document.querySelectorAll('[role="tabpanel"]')];
 
-function selectTab(targetTab) {
+function selectTab(targetTab, { skipReload = false } = {}) {
   for (const t of tabs) {
     const selected = t === targetTab;
     t.setAttribute("aria-selected", String(selected));
     t.tabIndex = selected ? 0 : -1;
   }
   for (const p of panels) p.hidden = p.id !== targetTab.dataset.panel;
-  if (targetTab.dataset.panel === "panel-evidence") loadEvidence();
-  if (targetTab.dataset.panel === "panel-logs") loadUsageLogs();
+  if (!skipReload && targetTab.dataset.panel === "panel-evidence") loadEvidence();
+  if (!skipReload && targetTab.dataset.panel === "panel-logs") loadUsageLogs();
 }
 
 for (const tab of tabs) {
@@ -114,6 +114,8 @@ function populateEnvForm() {
   $("f-beCmd").value = p.beCmd;
   $("f-beCwd").value = p.beCwd;
   $("f-verifyScript").value = p.verifyScript;
+  $("f-ignoreOrigins").value = p.ignoreOrigins || "";
+  $("f-testCmd").value = p.testCmd || "";
   $("f-evidenceRoot").value = state.config.evidenceRoot;
   $("f-usageLogFile").value = state.config.usageLogFile;
   const whInput = $("f-webhookUrl");
@@ -145,6 +147,8 @@ function collectFormIntoConfig() {
   p.beCmd = $("f-beCmd").value.trim();
   p.beCwd = $("f-beCwd").value.trim();
   p.verifyScript = $("f-verifyScript").value.trim();
+  p.ignoreOrigins = $("f-ignoreOrigins").value.trim();
+  p.testCmd = $("f-testCmd").value.trim();
   state.config.evidenceRoot = $("f-evidenceRoot").value.trim();
   state.config.usageLogFile = $("f-usageLogFile").value.trim();
   state.config.webhookUrl = $("f-webhookUrl").value.trim();
@@ -225,6 +229,7 @@ $("btn-new-profile").addEventListener("click", async () => {
     id, name: `Project ${idx}`, repo: "", envMode: "fe-local-be-dev",
     feUrl: "", beUrl: "", feHealthUrl: "", beHealthUrl: "",
     feCmd: "", feCwd: "", beCmd: "", beCwd: "", verifyScript: "", storageState: "",
+    ignoreOrigins: "", testCmd: "",
   });
   state.config.activeProfileId = id;
   await persistConfig("Created new profile!");
@@ -242,17 +247,20 @@ function renderOpenSpecSummary() {
   const box = $("openspec-summary");
   const data = state.openspec;
   if (!data) return;
+  const scopeTag = data.isWorkflowSelfRepo
+    ? `Workspace: ${data.projectDir} (workflow repo — set FE/BE Working Directory in Realtime Env for your project)`
+    : `Workspace: ${data.projectDir}`;
   if (!data.initialized) {
-    box.textContent = `No openspec/ folder in ${data.projectDir}. Click 'Init Local' (adds openspec/ to .git/info/exclude — zero team impact).`;
+    box.textContent = `${scopeTag} · No openspec/ folder. Click 'Init Local' (adds openspec/ to .git/info/exclude).`;
     return;
   }
   if (data.changes.length === 0) {
-    box.textContent = `OpenSpec active (${data.mainSpecsCount} main specs) — no open changes.`;
+    box.textContent = `${scopeTag} · OpenSpec active (${data.mainSpecsCount} main specs) — no open changes.`;
     return;
   }
   const selectedId = $("openspec-change-select").value;
   const chosen = data.changes.find((c) => c.id === selectedId) || data.changes[0];
-  box.textContent = `Active: ${chosen.id} — Tasks ${chosen.tasks.done}/${chosen.tasks.total} (${chosen.tasks.pct}%) · ${chosen.scenariosCount} Scenarios`;
+  box.textContent = `${scopeTag} · Active: ${chosen.id} — Tasks ${chosen.tasks.done}/${chosen.tasks.total} (${chosen.tasks.pct}%) · ${chosen.scenariosCount} Scenarios`;
 }
 
 // OpenSpec Workspace Loader
@@ -292,6 +300,14 @@ $("btn-refresh-openspec").addEventListener("click", loadOpenSpec);
 $("btn-run-openspec").addEventListener("click", () => {
   triggerAction("openspec-validate", { changeId: $("openspec-change-select").value });
 });
+$("btn-scaffold-openspec").addEventListener("click", () => {
+  const changeId = $("openspec-change-select").value;
+  if (!changeId) {
+    showToast("Select a specific OpenSpec change from the dropdown before scaffolding.", true);
+    return;
+  }
+  triggerAction("openspec-scaffold", { changeId });
+});
 $("btn-init-openspec").addEventListener("click", () => {
   triggerAction("openspec-init-local", {});
 });
@@ -299,6 +315,12 @@ $("btn-archive-openspec").addEventListener("click", () => {
   const changeId = $("openspec-change-select").value;
   if (!changeId) {
     showToast("Select a specific OpenSpec change from the dropdown before archiving.", true);
+    return;
+  }
+  const selfWarn = state.openspec?.isWorkflowSelfRepo
+    ? "\n\nWARNING: Active workspace is the workflow repository itself (set FE/BE Working Directory in Realtime Env to target another project)."
+    : "";
+  if (!window.confirm(`Archive OpenSpec change '${changeId}' in ${state.openspec?.projectDir || "current workspace"}?${selfWarn}`)) {
     return;
   }
   triggerAction("openspec-archive", { changeId });
@@ -387,7 +409,7 @@ function updateActiveJobHeader(job) {
   $("btn-stop-job").disabled = job.status !== "running";
   renderMilestones(job);
   const evBtn = $("btn-open-job-evidence");
-  evBtn.hidden = !(job.evidenceRunId && job.status === "passed");
+  evBtn.hidden = !(job.evidenceRunId && job.status !== "running");
   evBtn.dataset.runId = job.evidenceRunId || "";
 }
 
@@ -464,7 +486,7 @@ async function triggerAction(action, params = {}) {
 
 $("btn-run-ticket").addEventListener("click", () => triggerAction("ticket-fetch", { ticket: $("run-ticket").value.trim() }));
 $("btn-run-intake").addEventListener("click", () => triggerAction("pr-intake", { repo: $("run-repo").value.trim(), prNumber: $("run-pr").value.trim(), strict: $("run-strict").checked }));
-$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked, requireApiCalls: $("run-require-api").checked }));
+$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked, requireApiCalls: $("run-require-api").checked, allowFailedAc: $("run-allow-failed-ac").checked }));
 $("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
 $("btn-run-sec").addEventListener("click", () => triggerAction("security-scan", { staged: false }));
 $("btn-run-sec-staged").addEventListener("click", () => triggerAction("security-scan", { staged: true }));
@@ -476,7 +498,7 @@ $("btn-stop-job").addEventListener("click", async () => {
 });
 $("btn-open-job-evidence").addEventListener("click", async (e) => {
   const runId = e.currentTarget.dataset.runId;
-  selectTab($("tab-evidence"));
+  selectTab($("tab-evidence"), { skipReload: true });
   await loadEvidence(runId);
 });
 

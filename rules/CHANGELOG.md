@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.3.2` — 2026-12-06 (Signal Safety, Prefixed Secret Detection, CLI/Console Parity & Cross-Platform Hardening)
+- **Trigger:** Deep end-to-end codebase audit identified signal teardown leaks in `pr-delivery verify`, missed prefixed secret env assignments, broken `openspec validate --json` stdout, `evidenceRoot` mismatch between CLI and Console on macOS, missing `--ignore-origin`/`--allow-failed-ac`/`reply --resolve`, and Console workspace ambiguity.
+- **Reliability & Security Fixes:**
+  - `src/cli.ts` & `src/visual-driver.ts`: Added `SIGINT`/`SIGTERM` handlers in `cmdVerify` to guarantee `orchestrator.teardown()` kills detached FE/BE process groups; added `driver.flushOnError(context)` for partial diagnostics on mid-run errors; replaced `innerHTML` with Trusted-Types-safe DOM creation in `OVERLAY_INIT_SCRIPT`; synced default `--out-dir` with `config.evidenceRoot`; guarded `openspec validate --json` stdout; validated `--port`; added `--ignore-origin`, `--allow-failed-ac`, `reply --resolve`, and `security --json`.
+  - `src/security-scan.ts` & `src/usage-log.ts`: Fixed secret assignment regex to catch prefixed & camelCase secrets (`BACKLOG_API_KEY`, `JWT_SECRET_KEY`, `apiKey: "..."`) with zero false positives on `process.env.*` references; resolved git root cleanly for subdirectory scans; rejected `Infinity` in `validateLogEntry()`; added config fallback & 5s timeout for Slack error webhooks.
+  - `src/env-orchestrator.ts`, `src/pr-intake.ts`, `src/ticket-intake.ts`, `src/openspec-parser.ts`, `src/openspec-bridge.ts`: Enforced `http:`/`https:` protocol across all 3 env modes (FE & BE); forced local API env vars in `fullstack-local`; fixed GraphQL `-f owner`/`-f name`, added `DATA_TRUNCATED` gate, surfaced both `UNRESOLVED_THREADS` & `CHANGES_REQUESTED`, and added `resolveReviewThread`; fixed Backlog `minId` boundary & partial child-issue preservation; supported colon/plain OpenSpec step syntax and direct `node` execution of `@fission-ai/openspec/bin/openspec.js` on Windows.
+  - `src/console/`: Passed `PR_DELIVERY_CONFIG_FILE` to child jobs; added `SIGTERM -> SIGKILL` escalation in `stopJob`; surfaced active `projectDir` & self-repo archive confirmation warning in Tab 1; added `openspec-scaffold`, `Allow Failed AC (Before)`, `ignoreOrigins`, and per-profile `testCmd`; fixed double `loadEvidence()` race and static stream error guard.
+
 ### `v2.3.1` — 2026-12-06 (Full Audit Hardening: Deadlock/Security Fixes, Pagination, CLI Reply/Archive & Console Completeness)
 - **Trigger:** End-to-end codebase audit against the 4 Adversarial Review Rules uncovered process pipe deadlock, navigation query-string leak, unredacted webhook URL, HTTP Range edge cases, pagination gaps, and missing Step 4 CLI/Console actions.
 - **Reliability & Security Fixes:**

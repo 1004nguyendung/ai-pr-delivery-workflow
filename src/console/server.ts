@@ -152,7 +152,7 @@ export function createConsoleServer({
   configPath?: string;
   repoRoot?: string;
 } = {}): { server: Server; runner: JobRunner } {
-  const runner = new JobRunner({ repoRoot });
+  const runner = new JobRunner({ repoRoot, configPath });
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -197,7 +197,11 @@ export function createConsoleServer({
         const profile = getActiveProfile(cfg);
         const explicit = url.searchParams.get("project");
         const projectDir = explicit || resolveProfileProjectDir(profile, repoRoot);
-        return sendJson(res, 200, listOpenSpecChanges(projectDir));
+        const info = listOpenSpecChanges(projectDir);
+        return sendJson(res, 200, {
+          ...info,
+          isWorkflowSelfRepo: path.resolve(projectDir) === path.resolve(repoRoot),
+        });
       }
 
       if (req.method === "GET" && pathname === "/api/jobs") {
@@ -316,7 +320,11 @@ export function createConsoleServer({
             "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
             "Cache-Control": "no-cache",
           });
-          fs.createReadStream(assetPath).pipe(res);
+          const stream = fs.createReadStream(assetPath);
+          stream.on("error", () => {
+            if (!res.writableEnded) res.end();
+          });
+          stream.pipe(res);
           return;
         }
       }

@@ -56,7 +56,7 @@ export function parseOpenSpec(markdown: string): OpenSpecScenario[] {
       };
       continue;
     }
-    const st = line.match(/^[-*]\s*\*\*(GIVEN|WHEN|THEN|AND|BUT)\*\*\s+(.+)$/i);
+    const st = line.match(/^[-*]\s*(?:\*\*)?(GIVEN|WHEN|THEN|AND|BUT):?(?:\*\*)?:?\s+(.+)$/i);
     if (st && currentScenario) {
       currentScenario.steps.push({ keyword: st[1].toUpperCase(), text: st[2].trim() });
     }

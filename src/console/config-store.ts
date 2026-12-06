@@ -23,6 +23,8 @@ export interface ProjectProfile {
   beCwd: string;
   verifyScript: string;
   storageState: string;
+  ignoreOrigins: string;
+  testCmd: string;
 }
 
 export interface IntegrationsConfig {
@@ -80,6 +82,8 @@ export function createDefaultConfig(): DeliveryConfig {
         beCwd: "",
         verifyScript: "",
         storageState: "",
+        ignoreOrigins: "",
+        testCmd: "",
       },
     ],
   };
@@ -108,6 +112,8 @@ export function sanitizeProfile(raw: Partial<ProjectProfile> | undefined, idx = 
     beCwd: String(raw?.beCwd || "").trim(),
     verifyScript: String(raw?.verifyScript || "").trim(),
     storageState: String(raw?.storageState || "").trim(),
+    ignoreOrigins: String(raw?.ignoreOrigins || "").trim(),
+    testCmd: String(raw?.testCmd || "").trim(),
   };
 }
 

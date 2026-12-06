@@ -160,6 +160,12 @@ export function buildEvidenceTableMarkdown({
     const imgRef = cap.relativePath ? `![${escapeMdCell(cap.acId)}](${cap.relativePath})` : "*(no image)*";
     lines.push(`| ${escapeMdCell(cap.acId)} | ${escapeMdCell(cap.caption)} | ${statusBadge} | ${imgRef} |`);
   }
+  if (captures.some((c) => Boolean(c.relativePath))) {
+    lines.push(
+      "",
+      "> _Note: Screenshot links above reference local files in the evidence folder. When pasting into a GitHub PR description, upload/drag-and-drop the `.png` files so GitHub hosts the images._"
+    );
+  }
   lines.push("");
   return lines.join("\n");
 }
@@ -190,15 +196,33 @@ const OVERLAY_INIT_SCRIPT = (): void => {
 
     root = document.createElement("div");
     root.id = "__ai_verify_root";
-    root.innerHTML = `
-      <div id="__ai_highlight"><div id="__ai_highlight_tag"></div></div>
-      <div id="__ai_subtitle"></div>
-      <div id="__ai_cursor">
-        <svg viewBox="0 0 28 28" width="28" height="28" xmlns="http://www.w3.org/2000/svg">
-          <path d="M4 2 L4 23 L10.2 17.4 L14.6 25.5 L17.9 23.8 L13.4 15.8 L21.5 15.2 Z" fill="#111827" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
-        </svg>
-      </div>
-    `;
+
+    const highlight = document.createElement("div");
+    highlight.id = "__ai_highlight";
+    const highlightTag = document.createElement("div");
+    highlightTag.id = "__ai_highlight_tag";
+    highlight.appendChild(highlightTag);
+
+    const subtitle = document.createElement("div");
+    subtitle.id = "__ai_subtitle";
+
+    const cursor = document.createElement("div");
+    cursor.id = "__ai_cursor";
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("viewBox", "0 0 28 28");
+    svg.setAttribute("width", "28");
+    svg.setAttribute("height", "28");
+    const pathEl = document.createElementNS(svgNs, "path");
+    pathEl.setAttribute("d", "M4 2 L4 23 L10.2 17.4 L14.6 25.5 L17.9 23.8 L13.4 15.8 L21.5 15.2 Z");
+    pathEl.setAttribute("fill", "#111827");
+    pathEl.setAttribute("stroke", "#FFFFFF");
+    pathEl.setAttribute("stroke-width", "2");
+    pathEl.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(pathEl);
+    cursor.appendChild(svg);
+
+    root.append(highlight, subtitle, cursor);
     document.body.appendChild(root);
     return root;
   }
@@ -231,7 +255,7 @@ const OVERLAY_INIT_SCRIPT = (): void => {
         return;
       }
       sub.style.display = "block";
-      sub.innerHTML = "";
+      sub.replaceChildren();
       if (badge) {
         const span = document.createElement("span");
         span.className = "__ai_sub_badge";
@@ -440,6 +464,44 @@ export class VisualVerifyDriver {
     return filePath;
   }
 
+  /**
+   * Best-effort cleanup when a verify script throws mid-run so Playwright flushes the video
+   * cleanly and writes diagnostic `network-proof.json` instead of leaving orphaned hex `.webm` files.
+   */
+  async flushOnError(context: BrowserContext): Promise<void> {
+    try {
+      const videoObj = this.page.video();
+      await context.close();
+      if (videoObj) {
+        const rawWebm = await videoObj.path();
+        const targetWebm = path.join(this.outDir, "demo.webm");
+        if (rawWebm !== targetWebm && fs.existsSync(rawWebm)) {
+          fs.copyFileSync(rawWebm, targetWebm);
+          fs.unlinkSync(rawWebm);
+        }
+      }
+      const networkProofPath = path.join(this.outDir, "network-proof.json");
+      if (!fs.existsSync(networkProofPath)) {
+        fs.writeFileSync(
+          networkProofPath,
+          JSON.stringify(
+            {
+              environment: this.envMeta,
+              navigatedUrls: this.navigatedUrls,
+              aborted: true,
+              apiCalls: this.networkLog.filter((n) => n.isApi),
+            },
+            null,
+            2
+          ),
+          "utf-8"
+        );
+      }
+    } catch {
+      // Best-effort diagnostics only; never mask the original script error
+    }
+  }
+
   async finalize(
     context: BrowserContext,
     {
@@ -447,11 +509,13 @@ export class VisualVerifyDriver {
       requireApiCalls = false,
       failOn5xx = true,
       failOnFailedAc = true,
+      ignoreOrigins = [],
     }: {
       strictOrigin?: boolean;
       requireApiCalls?: boolean;
       failOn5xx?: boolean;
       failOnFailedAc?: boolean;
+      ignoreOrigins?: string[];
     } = {}
   ): Promise<VisualVerifyFinalizeResult> {
     console.log("[PHASE] Finalizing artifacts & auditing backend origin");
@@ -473,6 +537,7 @@ export class VisualVerifyDriver {
           expectedApiOrigin: this.envMeta.expectedApiOrigin,
           feOrigin,
           requireApiCalls,
+          ignoreOrigins,
         })
       : null;
 

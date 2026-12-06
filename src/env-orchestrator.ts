@@ -97,9 +97,21 @@ export function isThirdPartyTelemetryOrAsset(origin: string, extraIgnoredOrigins
   } catch {
     return false;
   }
-  for (const extra of extraIgnoredOrigins) {
+  for (const rawExtra of extraIgnoredOrigins) {
+    const extra = String(rawExtra || "").trim();
     if (!extra) continue;
-    if (extra === origin || extra.toLowerCase() === host) return true;
+    if (extra === origin) return true;
+    let extraHost = extra.toLowerCase();
+    if (extraHost.includes("://")) {
+      try {
+        const parsed = new URL(extraHost);
+        if (parsed.origin === origin) return true;
+        extraHost = parsed.hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+    }
+    if (host === extraHost || host.endsWith(`.${extraHost}`)) return true;
   }
   return DEFAULT_IGNORED_THIRD_PARTY_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
@@ -154,6 +166,19 @@ export function recommendEnvMode({
   return "deployed";
 }
 
+function assertHttpUrl(rawUrl: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid ${label} '${rawUrl}'. Expected a valid http:// or https:// URL.`);
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error(`Invalid ${label} protocol '${parsed.protocol}'. Expected http:// or https://.`);
+  }
+  return parsed;
+}
+
 export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
   const mode = cfg.envMode as EnvMode;
   if (!VALID_ENV_MODES.includes(mode)) {
@@ -162,48 +187,62 @@ export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
 
   if (mode === "deployed") {
     if (!cfg.feUrl) throw new Error("Mode 'deployed' requires --url pointing to the target domain.");
-    const u = new URL(cfg.feUrl);
-    if (!["http:", "https:"].includes(u.protocol)) {
-      throw new Error(`Invalid target URL protocol '${u.protocol}'. Expected http:// or https://.`);
-    }
+    const u = assertHttpUrl(cfg.feUrl, "--url");
+    const beTarget = cfg.beUrl ? assertHttpUrl(cfg.beUrl, "--be-url") : u;
     return {
       envMode: mode,
       feUrl: cfg.feUrl,
       beUrl: cfg.beUrl || u.origin,
-      expectedApiOrigin: normalizeOrigin(cfg.beUrl || u.origin),
+      expectedApiOrigin: beTarget.origin,
     };
   }
 
   if (mode === "fe-local-be-dev") {
-    if (!cfg.feUrl || !isLocalUrl(cfg.feUrl)) {
-      throw new Error(`Mode 'fe-local-be-dev' requires local --fe-url with explicit port (got '${cfg.feUrl || ""}').`);
+    if (!cfg.feUrl) {
+      throw new Error("Mode 'fe-local-be-dev' requires local --fe-url with explicit port.");
     }
-    if (!cfg.beUrl || isLocalUrl(cfg.beUrl)) {
+    assertHttpUrl(cfg.feUrl, "--fe-url");
+    if (!isLocalUrl(cfg.feUrl)) {
+      throw new Error(`Mode 'fe-local-be-dev' requires local --fe-url with explicit port (got '${cfg.feUrl}').`);
+    }
+    if (!cfg.beUrl) {
+      throw new Error("Mode 'fe-local-be-dev' requires a remote deployed Dev --be-url.");
+    }
+    const beParsed = assertHttpUrl(cfg.beUrl, "--be-url");
+    if (isLocalUrl(cfg.beUrl)) {
       throw new Error(
-        `Mode 'fe-local-be-dev' requires a remote deployed Dev --be-url (got '${cfg.beUrl || ""}'). Use --env-mode fullstack-local for local BE.`
+        `Mode 'fe-local-be-dev' requires a remote deployed Dev --be-url (got '${cfg.beUrl}'). Use --env-mode fullstack-local for local BE.`
       );
     }
     return {
       envMode: mode,
       feUrl: cfg.feUrl,
       beUrl: cfg.beUrl,
-      expectedApiOrigin: normalizeOrigin(cfg.beUrl),
+      expectedApiOrigin: beParsed.origin,
     };
   }
 
-  if (!cfg.feUrl || !isLocalUrl(cfg.feUrl)) {
-    throw new Error(`Mode 'fullstack-local' requires local --fe-url with explicit port (got '${cfg.feUrl || ""}').`);
+  if (!cfg.feUrl) {
+    throw new Error("Mode 'fullstack-local' requires local --fe-url with explicit port.");
   }
-  if (!cfg.beUrl || !isLocalUrl(cfg.beUrl)) {
+  assertHttpUrl(cfg.feUrl, "--fe-url");
+  if (!isLocalUrl(cfg.feUrl)) {
+    throw new Error(`Mode 'fullstack-local' requires local --fe-url with explicit port (got '${cfg.feUrl}').`);
+  }
+  if (!cfg.beUrl) {
+    throw new Error("Mode 'fullstack-local' requires local --be-url with explicit port.");
+  }
+  const beParsed = assertHttpUrl(cfg.beUrl, "--be-url");
+  if (!isLocalUrl(cfg.beUrl)) {
     throw new Error(
-      `Mode 'fullstack-local' requires local --be-url with explicit port (got '${cfg.beUrl || ""}'). Parallel FE+BE tasks must verify against local Backend.`
+      `Mode 'fullstack-local' requires local --be-url with explicit port (got '${cfg.beUrl}'). Parallel FE+BE tasks must verify against local Backend.`
     );
   }
   return {
     envMode: mode,
     feUrl: cfg.feUrl,
     beUrl: cfg.beUrl,
-    expectedApiOrigin: normalizeOrigin(cfg.beUrl),
+    expectedApiOrigin: beParsed.origin,
   };
 }
 
@@ -354,12 +393,13 @@ export class EnvOrchestrator {
           );
         }
         console.log(`[PHASE] Starting local Frontend (${feHealth} -> BE ${beUrl})`);
+        const forceLocalApi = envMode === "fullstack-local";
         this._spawn(this.rawCfg.feCmd, {
           cwd: this.rawCfg.feCwd,
           env: {
             VERIFY_BACKEND_URL: beUrl,
-            VITE_API_URL: process.env.VITE_API_URL || beUrl,
-            NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || beUrl,
+            VITE_API_URL: forceLocalApi ? beUrl : process.env.VITE_API_URL || beUrl,
+            NEXT_PUBLIC_API_URL: forceLocalApi ? beUrl : process.env.NEXT_PUBLIC_API_URL || beUrl,
           },
           label: "FE-LOCAL",
         });

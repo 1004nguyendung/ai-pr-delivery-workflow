@@ -18,6 +18,7 @@ export type JobAction =
   | "pr-intake"
   | "openspec-init-local"
   | "openspec-validate"
+  | "openspec-scaffold"
   | "openspec-archive"
   | "security-scan"
   | "run-tests"
@@ -77,6 +78,7 @@ const ACTION_MILESTONES: Record<string, string[]> = {
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
   "openspec-init-local": ["Bootstrap Local OpenSpec", "Exclude in .git/info/exclude"],
   "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
+  "openspec-scaffold": ["Parse OpenSpec Scenarios", "Write Playwright Verify Script"],
   "openspec-archive": ["Archive OpenSpec Change", "Merge Delta Specs"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
   "run-tests": ["Build TypeScript", "Execute Unified Test Suite"],
@@ -88,11 +90,13 @@ const MAX_STORED_JOBS = 100;
 
 export class JobRunner {
   public readonly repoRoot: string;
+  public readonly configPath?: string;
   private jobs = new Map<string, InternalJob>();
   private emitter = new EventEmitter();
 
-  constructor({ repoRoot }: { repoRoot: string }) {
+  constructor({ repoRoot, configPath }: { repoRoot: string; configPath?: string }) {
     this.repoRoot = path.resolve(repoRoot);
+    this.configPath = configPath ? path.resolve(configPath) : undefined;
     this.emitter.setMaxListeners(100);
   }
 
@@ -186,9 +190,11 @@ export class JobRunner {
     env: NodeJS.ProcessEnv;
     label: string;
     evidenceRunId: string | null;
+    shell?: boolean;
   } {
     const cli = path.join(this.repoRoot, "bin", "pr-delivery.mjs");
     const env: NodeJS.ProcessEnv = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
+    if (this.configPath) env.PR_DELIVERY_CONFIG_FILE = this.configPath;
     if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
 
     if (action === "ticket-fetch") {
@@ -260,6 +266,27 @@ export class JobRunner {
       };
     }
 
+    if (action === "openspec-scaffold") {
+      const changeId = String(params.changeId || "").trim();
+      if (!changeId) {
+        throw new Error("Select a specific OpenSpec change before scaffolding.");
+      }
+      const explicitDir = String(params.projectDir || "").trim();
+      const targetDir = explicitDir && fs.existsSync(explicitDir)
+        ? explicitDir
+        : resolveProfileProjectDir(profile, this.repoRoot);
+      const safeId = changeId.replace(/[^a-zA-Z0-9_-]/g, "-");
+      const outPath = String(params.outPath || "").trim() || path.join(config.evidenceRoot, `verify-${safeId}.mjs`);
+      return {
+        cmd: "node",
+        args: [cli, "openspec", "scaffold", changeId, "--project", targetDir, "--out", outPath],
+        cwd: this.repoRoot,
+        env,
+        label: `OpenSpec Scaffold (${changeId})`,
+        evidenceRunId: null,
+      };
+    }
+
     if (action === "openspec-archive") {
       const changeId = String(params.changeId || "").trim();
       if (!changeId) {
@@ -301,14 +328,28 @@ export class JobRunner {
     }
 
     if (action === "run-tests") {
+      const targetDir = resolveProfileProjectDir(profile, this.repoRoot);
+      const customCmd = String(profile.testCmd || "").trim();
+      if (customCmd) {
+        return {
+          cmd: customCmd,
+          args: [],
+          cwd: targetDir,
+          env,
+          label: `Project Tests (${path.basename(targetDir)})`,
+          evidenceRunId: null,
+          shell: true,
+        };
+      }
       const yarnCmd = process.platform === "win32" ? "yarn.cmd" : "yarn";
       return {
         cmd: yarnCmd,
         args: ["test"],
         cwd: this.repoRoot,
         env,
-        label: "Build & Unified Test Suite",
+        label: "Workflow Self-Tests (ai-pr-delivery-workflow)",
         evidenceRunId: null,
+        shell: process.platform === "win32",
       };
     }
 
@@ -342,7 +383,9 @@ export class JobRunner {
       if (profile.beCmd) args.push("--be-cmd", profile.beCmd);
       if (profile.beCwd) args.push("--be-cwd", profile.beCwd);
       if (profile.storageState) args.push("--storage-state", profile.storageState);
+      if (profile.ignoreOrigins) args.push("--ignore-origin", profile.ignoreOrigins);
       if (params.requireApiCalls !== false) args.push("--require-api-calls");
+      if (params.allowFailedAc) args.push("--allow-failed-ac");
       if (params.headed) args.push("--headed");
       return {
         cmd: "node",
@@ -392,6 +435,7 @@ export class JobRunner {
     const child = spawn(spec.cmd, spec.args, {
       cwd: spec.cwd,
       env: spec.env,
+      shell: Boolean(spec.shell),
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -444,21 +488,33 @@ export class JobRunner {
     return this._publicJob(job);
   }
 
-  stopJob(id: string): PublicJob | null {
+  stopJob(id: string, graceMs = 2000): PublicJob | null {
     const job = this.jobs.get(id);
     if (!job) return null;
     if (job.child && job.child.exitCode === null && job.child.signalCode === null) {
+      const child = job.child;
       job.status = "stopped";
-      try {
-        if (process.platform !== "win32" && job.child.pid) {
-          process.kill(-job.child.pid, "SIGTERM");
-        } else {
-          job.child.kill("SIGTERM");
+      const sendSig = (signal: NodeJS.Signals): void => {
+        try {
+          if (process.platform !== "win32" && child.pid) {
+            process.kill(-child.pid, signal);
+          } else {
+            child.kill(signal);
+          }
+        } catch {
+          // already exited
         }
-      } catch {
-        // already exited
-      }
+      };
+      sendSig("SIGTERM");
       this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          sendSig("SIGKILL");
+          this._appendLog(job, "meta", "[STOP] Escalated to SIGKILL for unresponsive job process group.");
+        }
+      }, graceMs);
+      killTimer.unref();
+      child.once("exit", () => clearTimeout(killTimer));
     }
     return this._publicJob(job);
   }

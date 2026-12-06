@@ -80,6 +80,17 @@ mutation($threadId: ID!, $body: String!) {
 }
 `;
 
+const RESOLVE_THREAD_MUTATION = `
+mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread {
+      id
+      isResolved
+    }
+  }
+}
+`;
+
 const GH_MAX_BUFFER = 10 * 1024 * 1024;
 
 export interface PrTarget {
@@ -181,6 +192,7 @@ export interface PrGateReport {
   ciPending: CiFailure[];
   unresolvedThreads: UnresolvedReviewThread[];
   resolvedThreadsCount: number;
+  truncated: { files: boolean; reviewThreads: boolean };
   warnings: PrGateWarning[];
   gatePassed: boolean;
 }
@@ -333,11 +345,26 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
       code: "UNRESOLVED_THREADS",
       message: `${unresolvedThreads.length} unresolved inline review thread(s) require FIX/REFUTE triage.`,
     });
-  } else if (reviewDecision === "CHANGES_REQUESTED") {
+  }
+  if (reviewDecision === "CHANGES_REQUESTED") {
     warnings.push({
       branch: "Checkpoint 1",
       code: "CHANGES_REQUESTED",
       message: "PR has a CHANGES_REQUESTED review decision (check top-level review comments).",
+    });
+  }
+  const truncated = {
+    files: Boolean(prData?.truncated?.files),
+    reviewThreads: Boolean(prData?.truncated?.reviewThreads),
+  };
+  if (truncated.files || truncated.reviewThreads) {
+    const parts: string[] = [];
+    if (truncated.files) parts.push("files");
+    if (truncated.reviewThreads) parts.push("reviewThreads");
+    warnings.push({
+      branch: "Checkpoint 1",
+      code: "DATA_TRUNCATED",
+      message: `PR GraphQL pagination hit safety cap (${parts.join(", ")} truncated); verify remaining pages manually.`,
     });
   }
 
@@ -359,6 +386,7 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
     ciPending,
     unresolvedThreads,
     resolvedThreadsCount: resolvedCount,
+    truncated,
     warnings,
     gatePassed: warnings.length === 0,
   };
@@ -393,7 +421,7 @@ export function fetchPrGraphql(owner: string, name: string, prNumber: number, ho
   let threadsHasMore = true;
 
   for (let page = 0; page < maxPages && (filesHasMore || threadsHasMore); page++) {
-    const vars = ["-f", `query=${GRAPHQL_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${prNumber}`];
+    const vars = ["-f", `query=${GRAPHQL_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${prNumber}`];
     if (filesCursor) vars.push("-f", `filesCursor=${filesCursor}`);
     if (threadsCursor) vars.push("-f", `threadsCursor=${threadsCursor}`);
 
@@ -426,15 +454,37 @@ export function fetchPrGraphql(owner: string, name: string, prNumber: number, ho
   };
 }
 
+export function resolveReviewThread({
+  threadId,
+  hostname,
+}: {
+  threadId: string;
+  hostname?: string;
+}): { id: string; isResolved: boolean } {
+  const cleanThreadId = String(threadId || "").trim();
+  if (!cleanThreadId) throw new Error("--thread-id is required to resolve a review thread.");
+  const data = runGhGraphql<{ resolveReviewThread?: { thread?: { id?: string; isResolved?: boolean } } }>(
+    ["-f", `query=${RESOLVE_THREAD_MUTATION}`, "-f", `threadId=${cleanThreadId}`],
+    hostname
+  );
+  const thread = data?.resolveReviewThread?.thread;
+  if (!thread?.id) {
+    throw new Error(`Failed to resolve review thread '${cleanThreadId}'.`);
+  }
+  return { id: thread.id, isResolved: Boolean(thread.isResolved) };
+}
+
 export function replyToReviewThread({
   threadId,
   body,
   hostname,
+  resolve = false,
 }: {
   threadId: string;
   body: string;
   hostname?: string;
-}): { id: string; url: string } {
+  resolve?: boolean;
+}): { id: string; url: string; resolved?: boolean } {
   const cleanThreadId = String(threadId || "").trim();
   const cleanBody = String(body || "").trim();
   if (!cleanThreadId) throw new Error("--thread-id is required to reply to a review thread.");
@@ -447,6 +497,10 @@ export function replyToReviewThread({
   const comment = data?.addPullRequestReviewThreadReply?.comment;
   if (!comment?.id) {
     throw new Error(`Failed to post reply to review thread '${cleanThreadId}'.`);
+  }
+  if (resolve) {
+    const resolved = resolveReviewThread({ threadId: cleanThreadId, hostname });
+    return { id: comment.id, url: comment.url || "", resolved: resolved.isResolved };
   }
   return { id: comment.id, url: comment.url || "" };
 }

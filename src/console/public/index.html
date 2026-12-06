@@ -65,6 +65,7 @@
             <div class="row-actions mt-sm">
               <select id="openspec-change-select" aria-label="Select OpenSpec change"></select>
               <button type="button" id="btn-run-openspec" class="btn btn-primary">Validate --strict</button>
+              <button type="button" id="btn-scaffold-openspec" class="btn btn-secondary">Scaffold</button>
               <button type="button" id="btn-init-openspec" class="btn btn-secondary">Init Local</button>
               <button type="button" id="btn-archive-openspec" class="btn btn-secondary">Archive</button>
               <button type="button" id="btn-refresh-openspec" class="btn btn-secondary">Refresh</button>
@@ -91,6 +92,7 @@
               <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Verify</button>
               <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Demo</button>
               <label class="check-inline"><input id="run-require-api" type="checkbox" checked /> Require API</label>
+              <label class="check-inline"><input id="run-allow-failed-ac" type="checkbox" /> Allow Failed AC (Before)</label>
               <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed</label>
             </div>
           </div>
@@ -207,6 +209,14 @@
                 <label class="span-2">
                   <span>Visual Verify Script Path (.mjs)</span>
                   <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
+                </label>
+                <label>
+                  <span>Ignored Third-Party Origins (CSV, optional)</span>
+                  <input id="f-ignoreOrigins" type="text" placeholder="auth0.com, api.stripe.com" />
+                </label>
+                <label>
+                  <span>Project Test Command (override for Run Tests)</span>
+                  <input id="f-testCmd" type="text" placeholder="yarn test (blank = workflow self-tests)" />
                 </label>
                 <label>
                   <span>Evidence Output Root Directory</span>
