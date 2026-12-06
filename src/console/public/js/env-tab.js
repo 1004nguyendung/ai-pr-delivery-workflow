@@ -290,14 +290,11 @@ export async function setConsoleLanguage(lang) {
     state.config.language = normalized;
     renderAppsRegistryEditor();
     hooks.onConfigUpdated();
-    if (!state.envDirty) {
-      try {
-        const data = await api("/api/config", { method: "PUT", body: JSON.stringify(state.config) });
-        state.config = data.config;
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
+  }
+  try {
+    await api("/api/language", { method: "PUT", body: JSON.stringify({ language: normalized }) });
+  } catch (err) {
+    showToast(err.message, true);
   }
 }
 

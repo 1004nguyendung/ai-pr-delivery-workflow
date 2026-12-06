@@ -12,6 +12,11 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.8.1` — 2026-12-07 (Deterministic Vietnamese Chat Directive & Instant Language Persistence)
+- **CLI Language Directive (`src/commands/intake.ts`):** When `language: "vi"` is set in `~/.pr-delivery-config.json`, `pr-delivery ticket` and `pr-delivery intake` now emit `[LANGUAGE: vi]` at the top of structured output so every coding agent (Antigravity, Claude Code, Codex, Cursor) deterministically responds in Vietnamese on every run.
+- **Instant `PUT /api/language` Persistence (`src/console/server.ts`, `src/console/public/js/env-tab.js`):** Clicking `VI` / `EN` in the Console sidebar now saves `language` atomically to `~/.pr-delivery-config.json` immediately even while the user has unsaved workspace form edits.
+- **Strengthened `SKILL.md` & `rules/global-triggers.md`:** Promoted the Mandatory Output Language Rule to the top of trigger rules so follow-up turns and Checkpoint 1/2 prompts always stay in Vietnamese.
+
 ### `v2.8.0` — 2026-12-07 (Auto-Detect Workspace Setup, Simplified Minimal Env UI & Full VI/EN Language Support)
 - **Zero-Friction Workspace Auto-Detector (`src/console/workspace-detector.ts`, `POST /api/detect-workspace`):**
   - Scans any local project folder (monorepo `apps/*` or single frontend/backend repo) to automatically fill Workspace Name, GitHub Repo (supports HTTPS + SSH host aliases), frontend portals, Vite/Next explicit ports, Start/Test commands, auto-managed auth paths, and public `*_API_URL` from `.env*` without ever reading secrets.

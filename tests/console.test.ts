@@ -916,12 +916,14 @@ test("Feature (v2.8.0): Workspace Auto-Detector scans monorepo/single apps, SSH 
       });
       assert.equal(badRes.status, 400);
 
-      const putRes = await fetch(`${base}/api/config`, {
+      const putRes = await fetch(`${base}/api/language`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ language: "vi" }),
       });
       assert.equal(putRes.status, 200);
+      const putJson = (await putRes.json()) as { language?: string };
+      assert.equal(putJson.language, "vi");
       const cfgRes = await fetch(`${base}/api/config`);
       const cfgJson = (await cfgRes.json()) as { config: { language?: string } };
       assert.equal(cfgJson.config.language, "vi");

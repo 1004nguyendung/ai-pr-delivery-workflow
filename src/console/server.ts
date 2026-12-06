@@ -298,6 +298,14 @@ export function createConsoleServer({
         const saved = saveConfig(await readJsonBody<Partial<DeliveryConfig>>(req), configPath);
         return sendJson(res, 200, { config: redactConfigForClient(saved), configPath });
       }
+      if (req.method === "PUT" && pathname === "/api/language") {
+        const body = await readJsonBody<{ language?: string }>(req);
+        const language = body.language === "vi" ? "vi" : "en";
+        const current = loadConfig(configPath);
+        current.language = language;
+        const saved = saveConfig(current, configPath);
+        return sendJson(res, 200, { language: saved.language });
+      }
       if (req.method === "POST" && pathname === "/api/health-check") {
         return await handleHealthCheck(req, res, configPath);
       }

@@ -76,6 +76,11 @@ export async function cmdTicket(positional: string[], flags: CliFlags): Promise<
     console.log(JSON.stringify(ticket, null, 2));
   } else {
     console.log("[PHASE] Rendering structured ticket context");
+    if (cfg.language === "vi") {
+      console.log(
+        "[LANGUAGE: vi] User preference is Vietnamese. Write ALL chat outputs (Phase 0 Audit, Affected Apps Matrix notes, Q&A Table, Step 1 OpenSpec Summary, Checkpoint 1/2 prompts, and Final Summary) in clear Vietnamese."
+      );
+    }
     console.log(formatTicketMarkdown(ticket));
   }
 }
@@ -93,6 +98,12 @@ export async function cmdIntake(positional: string[], flags: CliFlags): Promise<
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
+    const cfg = loadConfig();
+    if (cfg.language === "vi") {
+      console.log(
+        "[LANGUAGE: vi] User preference is Vietnamese. Write ALL chat outputs (Phase 0 Audit, PR Triage FIX/REFUTE table, Checkpoint 1/2 prompts, and Final Summary) in clear Vietnamese."
+      );
+    }
     console.log(formatPrReport(report));
   }
   if (flags.strict && !report.gatePassed) process.exit(1);
