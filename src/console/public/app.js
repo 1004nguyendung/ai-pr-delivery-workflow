@@ -458,6 +458,9 @@ function attachToJob(jobId) {
     if (currentJob.action === "openspec-init-local" || currentJob.action === "openspec-archive") {
       loadOpenSpec();
     }
+    if (currentJob.action === "evidence-upload" && currentJob.status === "passed") {
+      showToast("Evidence uploaded successfully!");
+    }
   });
 
   es.onerror = () => {
@@ -752,7 +755,15 @@ $("btn-upload-evidence").addEventListener("click", async () => {
   const runId = $("evidence-run-select").value;
   if (!runId) return showToast("No evidence run selected.", true);
   const ticket = $("upload-ticket").value.trim() || $("run-ticket").value.trim();
-  const pr = $("upload-pr").value.trim() || ($("run-repo").value.trim() && $("run-pr").value.trim() ? `${$("run-repo").value.trim()}#${$("run-pr").value.trim()}` : $("run-repo").value.trim());
+  const explicitPr = $("upload-pr").value.trim();
+  const runRepo = $("run-repo").value.trim();
+  const runPrNum = $("run-pr").value.trim();
+  const fallbackPr = /^https?:\/\/.+\/pull\/\d+/i.test(runRepo)
+    ? runRepo
+    : runRepo && runPrNum
+      ? `${runRepo}#${runPrNum}`
+      : "";
+  const pr = explicitPr || fallbackPr;
   if (!ticket && !pr) {
     return showToast("Enter a Backlog ticket key/URL and/or GitHub PR URL before uploading.", true);
   }

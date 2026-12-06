@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expandHomePath } from "./console/config-store.js";
 import type { NetworkAuditResult, ValidatedEnvConfig } from "./env-orchestrator.js";
 import type { PrTarget } from "./pr-intake.js";
 import {
@@ -78,7 +79,7 @@ export interface GitHubPrPostResult {
 }
 
 export function collectEvidenceArtifacts(runDir: string): CollectedEvidence {
-  const absDir = path.resolve(runDir);
+  const absDir = path.resolve(expandHomePath(runDir));
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
     throw new Error(`Evidence directory does not exist: ${absDir}`);
   }
@@ -156,13 +157,22 @@ export function cleanupEvidenceDir(runDir: string, evidenceRoot?: string): { del
   return { deleted: true, runDir: absDir };
 }
 
-export function extractGitHubAssetUrl(markdownSnippet: string): string | null {
+export function extractGitHubAssetUrl(markdownSnippet: string, hostname?: string): string | null {
   const text = String(markdownSnippet || "");
-  const patterns = [
+  const patterns: RegExp[] = [
     /https:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+/i,
     /https:\/\/github\.com\/[^/\s"'()<>]+\/[^/\s"'()<>]+\/assets\/\d+\/[A-Za-z0-9-]+/i,
     /https:\/\/(?:private-)?user-images\.githubusercontent\.com\/[^\s"'()<>]+/i,
   ];
+  const cleanHost = String(hostname || "").trim().toLowerCase();
+  if (cleanHost && cleanHost !== "github.com") {
+    const escapedHost = cleanHost.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    patterns.unshift(
+      new RegExp(`https://${escapedHost}/user-attachments/assets/[A-Za-z0-9-]+`, "i"),
+      new RegExp(`https://${escapedHost}/storage/user/[^\\s"'()<>]+`, "i"),
+      new RegExp(`https://${escapedHost}/[^/\\s"'()<>]+/[^/\\s"'()<>]+/assets/\\d+/[A-Za-z0-9-]+`, "i")
+    );
+  }
   for (const re of patterns) {
     const m = text.match(re);
     if (m) return m[0];
@@ -331,11 +341,18 @@ export async function uploadFilesToGitHubPrViaPlaywright({
   headed?: boolean;
   maxFileBytes?: number;
 }): Promise<GitHubAssetUploadResult> {
-  const absState = path.resolve(storageStatePath);
+  const absState = path.resolve(expandHomePath(storageStatePath));
   if (!fs.existsSync(absState)) {
     throw new Error(
       `GitHub storageState not found at '${absState}'. Run once: pr-delivery auth-save --url https://github.com/login --out ${absState}`
     );
+  }
+
+  let prHost = "github.com";
+  try {
+    prHost = new URL(prUrl).hostname.toLowerCase();
+  } catch {
+    // keep default
   }
 
   const uploadedUrls: Record<string, string> = {};
@@ -386,9 +403,13 @@ export async function uploadFilesToGitHubPrViaPlaywright({
       .first();
     await textarea.waitFor({ state: "visible", timeout: 15000 });
 
-    const fileInput = page
-      .locator('file-attachment input[type="file"], input.manual-file-chooser[type="file"], input[type="file"]')
-      .last();
+    const scopedFileInput = page
+      .locator('file-attachment:has(#new_comment_field) input[type="file"], file-attachment:has(textarea[name="comment[body]"]) input[type="file"]')
+      .first();
+    const fileInput =
+      (await scopedFileInput.count()) > 0
+        ? scopedFileInput
+        : page.locator('file-attachment input[type="file"], input.manual-file-chooser[type="file"], input[type="file"]').last();
 
     for (const { rel, full } of validFiles) {
       await textarea.fill("");
@@ -400,7 +421,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
       while (Date.now() < deadline) {
         lastVal = await textarea.inputValue();
         if (lastVal && !/uploading/i.test(lastVal)) {
-          extracted = extractGitHubAssetUrl(lastVal);
+          extracted = extractGitHubAssetUrl(lastVal, prHost);
           if (extracted) break;
         }
         await page.waitForTimeout(350);

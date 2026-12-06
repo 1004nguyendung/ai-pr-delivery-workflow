@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import type { Page } from "playwright-core";
 
-import { defaultEvidenceRoot, getActiveProfile, loadConfig } from "./console/config-store.js";
+import { defaultEvidenceRoot, expandHomePath, getActiveProfile, loadConfig } from "./console/config-store.js";
 import { startConsoleServer } from "./console/server.js";
 import { EnvOrchestrator, type ValidatedEnvConfig } from "./env-orchestrator.js";
 import {
@@ -443,7 +443,7 @@ async function cmdScaffold(positional: string[], flags: CliFlags): Promise<void>
 
 async function cmdAuthSave(flags: CliFlags): Promise<void> {
   if (!flags.url || !flags.out) throw new Error("Usage: pr-delivery auth-save --url <login-url> --out <site.auth.json>");
-  const absOut = path.resolve(flags.out);
+  const absOut = path.resolve(expandHomePath(flags.out));
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
   const playwright = await import("playwright-core");
   const browser = await launchBrowser(playwright, { headless: false });
@@ -546,9 +546,9 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     // Fall back to defaultEvidenceRoot if config cannot be read
   }
 
-  const outDir = flags["out-dir"] || path.join(evidenceRoot, `cli-${Date.now()}`);
+  const outDir = flags["out-dir"] ? expandHomePath(flags["out-dir"]) : path.join(evidenceRoot, `cli-${Date.now()}`);
   const ignoreOrigins = [...new Set([...profileIgnoreOrigins, ...parseCsvOrigins(flags["ignore-origin"])])];
-  const storageState = flags["storage-state"];
+  const storageState = expandHomePath(flags["storage-state"]);
   if (storageState && !fs.existsSync(storageState)) {
     throw new Error(`Storage state not found: ${storageState}. Run 'pr-delivery auth-save' first.`);
   }
@@ -687,8 +687,13 @@ async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
   } | null = null;
 
   if (prTarget) {
-    const explicitAuth = String(flags["github-auth"] || "").trim();
-    const configuredAuth = String(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState || "").trim();
+    const explicitAuth = expandHomePath(flags["github-auth"]);
+    const configuredAuth = expandHomePath(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState);
+    if (!explicitAuth && configuredAuth && !fs.existsSync(configuredAuth) && !flags.json) {
+      console.log(
+        `[WARN] Configured GitHub auth state not found at '${configuredAuth}'; skipping inline PR media upload.`
+      );
+    }
     const authPath = explicitAuth || (configuredAuth && fs.existsSync(configuredAuth) ? configuredAuth : "");
 
     let uploadedUrls: Record<string, string> = {};

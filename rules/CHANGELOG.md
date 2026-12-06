@@ -12,6 +12,11 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.5.1` — 2026-12-06 (Patch: Tilde Path Expansion, Console Upload PR Guard, Scoped File Input & GHES Assets)
+- `src/console/config-store.ts`, `src/cli.ts`, `src/evidence-uploader.ts`: Added `expandHomePath()` across all `~/` path fields (`githubAuthState`, `storageState`, `evidenceRoot`, `feCwd`, `beCwd`, `verifyScript`, `--out`, `--out-dir`) and emitted explicit `[WARN]` if configured `githubAuthState` is missing.
+- `src/console/public/app.js`: Fixed `#upload-pr` fallback so Backlog-only uploads never pass bare `owner/repo` without PR number; added completion toast for `evidence-upload`.
+- `src/evidence-uploader.ts`: Scoped GitHub PR `fileInput` directly to `file-attachment:has(#new_comment_field)` and added GHES hostname asset URL extraction.
+
 ### `v2.5.0` — 2026-12-06 (Automated Backlog + GitHub PR Evidence Upload & Safe Local Cleanup)
 - **Trigger:** Strict enterprise environments often disallow creating new GitHub Org asset repos or public Google Drive shares, yet teams require automated evidence publishing to BOTH Backlog tickets and GitHub PRs with automatic local cleanup.
 - **Features:**

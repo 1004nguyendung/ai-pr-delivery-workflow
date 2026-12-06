@@ -48,6 +48,16 @@ export interface DeliveryConfig {
   updatedAt?: string;
 }
 
+export function expandHomePath(raw: string | undefined): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (s === "~") return os.homedir();
+  if (s.startsWith("~/") || s.startsWith("~\\")) {
+    return path.join(os.homedir(), s.slice(2));
+  }
+  return s;
+}
+
 export function defaultConfigPath(): string {
   return process.env.PR_DELIVERY_CONFIG_FILE || path.join(os.homedir(), ".pr-delivery-config.json");
 }
@@ -109,11 +119,11 @@ export function sanitizeProfile(raw: Partial<ProjectProfile> | undefined, idx = 
     feHealthUrl: String(raw?.feHealthUrl || "").trim(),
     beHealthUrl: String(raw?.beHealthUrl || "").trim(),
     feCmd: String(raw?.feCmd || "").trim(),
-    feCwd: String(raw?.feCwd || "").trim(),
+    feCwd: expandHomePath(raw?.feCwd),
     beCmd: String(raw?.beCmd || "").trim(),
-    beCwd: String(raw?.beCwd || "").trim(),
-    verifyScript: String(raw?.verifyScript || "").trim(),
-    storageState: String(raw?.storageState || "").trim(),
+    beCwd: expandHomePath(raw?.beCwd),
+    verifyScript: expandHomePath(raw?.verifyScript),
+    storageState: expandHomePath(raw?.storageState),
     ignoreOrigins: String(raw?.ignoreOrigins || "").trim(),
     testCmd: String(raw?.testCmd || "").trim(),
   };
@@ -134,8 +144,8 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
   return {
     version: 1,
     activeProfileId,
-    evidenceRoot: String(raw?.evidenceRoot || fallback.evidenceRoot).trim(),
-    usageLogFile: String(raw?.usageLogFile || fallback.usageLogFile).trim(),
+    evidenceRoot: expandHomePath(raw?.evidenceRoot) || fallback.evidenceRoot,
+    usageLogFile: expandHomePath(raw?.usageLogFile) || fallback.usageLogFile,
     webhookUrl: String(raw?.webhookUrl || "").trim(),
     integrations: {
       backlogSpaceHost: String(raw?.integrations?.backlogSpaceHost || "")
@@ -143,7 +153,7 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
         .replace(/^https?:\/\//i, "")
         .replace(/\/.*$/, ""),
       backlogApiKey: String(raw?.integrations?.backlogApiKey || "").trim(),
-      githubAuthState: String(raw?.integrations?.githubAuthState || "").trim(),
+      githubAuthState: expandHomePath(raw?.integrations?.githubAuthState),
     },
     profiles,
     updatedAt: new Date().toISOString(),

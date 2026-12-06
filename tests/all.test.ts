@@ -14,6 +14,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  expandHomePath,
   loadConfig,
   redactConfigForClient,
   resolveProfileProjectDir,
@@ -1288,6 +1289,17 @@ test("Feature (v2.5.0): GitHub asset parser, PR body merge idempotency, safe cle
     extractGitHubAssetUrl("https://github.com/user-attachments/assets/vid-456\n"),
     "https://github.com/user-attachments/assets/vid-456"
   );
+  assert.equal(
+    extractGitHubAssetUrl("![AC-1](https://git.corp.local/user-attachments/assets/ghes-789)", "git.corp.local"),
+    "https://git.corp.local/user-attachments/assets/ghes-789"
+  );
+
+  // Tilde path expansion across CLI & config-store
+  assert.equal(expandHomePath("~/.pr-delivery-github.auth.json"), path.join(os.homedir(), ".pr-delivery-github.auth.json"));
+  const normHome = validateAndNormalizeConfig({
+    integrations: { backlogSpaceHost: "", backlogApiKey: "", githubAuthState: "~/.pr-delivery-github.auth.json" },
+  });
+  assert.equal(normHome.integrations.githubAuthState, path.join(os.homedir(), ".pr-delivery-github.auth.json"));
 
   // Idempotent PR body evidence section merge
   const first = mergePrBodyEvidence("## Summary\nHello", "## AC Verification\nRun 1");
