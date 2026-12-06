@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.7.3` — 2026-12-06 (Interactive Quick Start Checklist, Daily Chat Command Builder & Windows CI Fix)
+- **Zero-Friction Member Onboarding in Console (`src/console/setup-status.ts`, `src/console/public/js/onboarding.js`, `src/console/public/index.html`):**
+  - Added live `GET /api/setup-status` endpoint inspecting real local machine state (Antigravity/Claude skill + trigger rule links, global `pr-delivery` CLI, workspace App URL/Working Directory/Backend config, Backlog credentials, App/GitHub auth sessions, and recorded evidence runs).
+  - Added collapsible **Quick Start & Daily Chat Commands** card at the top of the **Workspace** tab (auto-open when setup is incomplete, auto-collapsed once 4/4 core checks pass) with 1-click navigation/action buttons (`Copy Install Cmd`, `Open Apps & Env`, `Set Backlog Key`, `Run Full-Stack Demo`, `Save App Auth`, `Save GitHub Auth`) and an interactive **Daily Chat Command Builder** explicitly clarifying where to paste `task`/`bug`/`qa`/`pr`/`epic` commands (Antigravity `agy` or Claude Code `claude` chat opened in the project repository — not raw bash/zsh).
+- **Windows CI Fix & Docs:**
+  - `tests/env-and-visual.test.ts`: Fixed `Regression (v2.6.6)` invoking `install.ps1` with non-existent `-Yes -Agents codex` parameters and switched to `PR_DELIVERY_HOME` so Windows CI passes all **45/45 tests**.
+  - `README.md`: Added explicit callout clarifying where & how to type shorthand daily commands (`agy`/`claude` chat vs raw terminal) and updated test count to **45**.
+
 ### `v2.7.2` — 2026-12-06 (UX Polish: Explicit Missing GitHub Auth Warning, Config Load Warning & Unique Custom App IDs)
 - `src/commands/upload.ts`: Emits an explicit `[WARN]` when uploading to a GitHub PR with screenshots/video but no configured GitHub auth state (`--github-auth` / Save GitHub Auth).
 - `src/console/config-store.ts`: Emits a `[WARN]` to `stderr` instead of silently resetting when `~/.pr-delivery-config.json` fails JSON parsing or validation.

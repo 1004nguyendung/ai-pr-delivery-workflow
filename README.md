@@ -88,7 +88,7 @@ yarn install && yarn setup:video
 # (Nếu `pr-delivery` chưa có trong PATH, thêm ~/.local/bin vào PATH trong ~/.zshrc hoặc ~/.bashrc)
 export PATH="$HOME/.local/bin:$PATH"
 
-# 3. Tự kiểm tra môi trường: typecheck + 44 tests + OpenSpec + security scan
+# 3. Tự kiểm tra môi trường: typecheck + 45 tests + OpenSpec + security scan
 yarn typecheck && yarn test && yarn security
 ```
 
@@ -96,6 +96,8 @@ yarn typecheck && yarn test && yarn security
 ```bash
 yarn console   # Mở http://127.0.0.1:4310
 ```
+> Ngay đầu tab **Workspace** có sẵn thẻ **Quick Start & Daily Chat Commands** tự kiểm tra trạng thái thật trên máy (đã `./install.sh` chưa, đã điền App/BE & Backlog API key chưa, đã chạy thử `Full-Stack Demo` chưa) và tự tạo sẵn lệnh chat để copy. Chỉ cần hoàn tất 4 dấu ✓ xanh:
+
 1. Qua tab **Apps & Env**:
    - **Dự án 1 Frontend:** điền Primary Frontend URL + Working Directory + Backend URL.
    - **Hệ thống nhiều App (vd `advertiser`, `publisher`, `admin` dùng chung BE):** bấm các nút preset **`+ Advertiser`**, **`+ Publisher`**, **`+ Admin`** (hoặc `+ Custom App`) và điền URL/Port, Working Directory, Start Command (`$PORT`), Test Command cho từng app — mỗi app có `storageState` (role đăng nhập) riêng biệt!
@@ -105,11 +107,12 @@ yarn console   # Mở http://127.0.0.1:4310
      - `replace`: chủ động dừng process cũ chiếm port trước khi spawn mới.
    - Điền **Backlog Space Host** & **Backlog API Key** (lưu mode `0600`, che mask), bấm **Save Changes** → bấm **Ping** ở thanh bên trái để kiểm tra từng app + Backend đang **UP**.
 2. *(Nếu app hoặc GitHub PR cần đăng nhập)* Bấm **Save Auth** ngay trên từng card app (`advertiser` / `publisher` / `admin`) và **Save GitHub Auth** trên tab **Workspace** để lưu session đăng nhập riêng cho từng portal.
+3. Bấm **Run Full-Stack Demo** (~12s) → bấm **Open Visual Board** để xác nhận máy quay được video + ảnh `[AC-x]` + `network-proof.json`.
 
 ### Bước C — Quy trình từng bước khi Dev Member làm 1 Task hoặc 1 Bug thật
-Mở repo project của bạn (`frontend-repo` hoặc `backend-repo`), mở chat AI (Antigravity CLI / Claude Code) và đi đúng 6 bước:
+> **Gõ lệnh ở đâu?** Mở **thư mục repo dự án của bạn** (vd `cd ~/workspace/advertiser-fe`) rồi mở **khung chat Antigravity CLI (`agy`) hoặc Claude Code (`claude`)** — **KHÔNG** gõ `task` / `bug` trực tiếp vào terminal bash/zsh! (Có thể tạo & copy nhanh lệnh ngay trong khung **Quick Start & Daily Chat Commands** trên Console.)
 
-1. **Khởi động bằng 1 từ + link (Phase 0 — Strict Read-Only):**
+1. **Khởi động bằng 1 từ + link trong khung chat (Phase 0 — Strict Read-Only):**
    - Làm Task: gõ **`task https://<space>.backlog.com/view/PROJ-123`** (hoặc `task PROJ-123`).
    - Fix Bug: gõ **`bug https://<space>.backlog.com/view/PROJ-456`** (hoặc chỉ muốn soi Q&A trước: **`qa PROJ-123`**).
    - AI tự gọi `pr-delivery ticket` đọc ticket + comment + attachments, đối chiếu codebase thật (`file:line`), **tuyệt đối chưa sửa code**. Nếu yêu cầu mơ hồ hoặc mâu thuẫn code → AI dừng xuất **Bảng Q&A (Option A/B + Default)** để bạn gửi PM/QA hoặc chốt `"chốt theo đề xuất"`.
@@ -141,7 +144,7 @@ Mở repo project của bạn (`frontend-repo` hoặc `backend-repo`), mở chat
 | :--- | :--- |
 | Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
 | Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
-| Chạy toàn bộ 44 bộ test tự động | `yarn test` |
+| Chạy toàn bộ 45 bộ test tự động | `yarn test` |
 | Chạy Real Playwright E2E (3-server Multi-App + Console UI) | `yarn test:e2e` |
 | Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
 | Fetch / tải attachments / comment Backlog ticket | `pr-delivery ticket <BACKLOG_URL \| ISSUE_KEY> [--attachments-dir <dir>] [--comment "<text>"]` |
@@ -173,7 +176,7 @@ ai-pr-delivery-workflow/
 ├── prompts/                    # 5 prompt templates theo từng bước
 ├── docs/                       # Mermaid diagram, Automation Catalog (9/10) & screenshots
 ├── examples/                   # OpenSpec sample & isolated full-stack demo sandbox
-├── tests/*.test.ts             # 44 typed unit & property-based tests + Playwright E2E (GitHub Actions CI)
+├── tests/*.test.ts             # 45 typed unit & property-based tests + Playwright E2E (GitHub Actions CI)
 ├── install.sh / install.ps1    # Safe installers for macOS/Linux & Windows PowerShell
 └── tsconfig.json / yarn.lock   # Strict TypeScript config & deterministic Yarn lockfile
 ```

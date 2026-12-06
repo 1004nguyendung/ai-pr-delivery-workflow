@@ -1,0 +1,256 @@
+import { $, api, getActiveProfile, selectTab, showToast } from "./state.js";
+
+let hooks = {
+  onTriggerAction: () => {},
+  onSavePrimaryAppAuth: () => {},
+};
+
+let userToggledCard = false;
+
+export function configureOnboarding(nextHooks) {
+  hooks = { ...hooks, ...nextHooks };
+}
+
+function jumpToEnvField(fieldId) {
+  selectTab($("tab-env"));
+  const el = $(fieldId);
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus();
+  }
+}
+
+async function copyText(text, successMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMsg);
+  } catch {
+    showToast("Clipboard unavailable — copy manually from the box.", true);
+  }
+}
+
+function buildStepRow({ done, title, detail, actions = [] }) {
+  const li = document.createElement("li");
+  li.className = "onb-step" + (done ? " is-done" : "");
+
+  const left = document.createElement("div");
+  left.className = "onb-step-main";
+
+  const mark = document.createElement("span");
+  mark.className = "onb-mark " + (done ? "tag-ok" : "tag-neutral");
+  mark.textContent = done ? "✓" : "•";
+
+  const copy = document.createElement("div");
+  copy.className = "onb-step-copy";
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  const sub = document.createElement("span");
+  sub.className = "view-sub";
+  sub.textContent = detail;
+  copy.append(strong, sub);
+
+  left.append(mark, copy);
+  li.appendChild(left);
+
+  if (actions.length > 0) {
+    const row = document.createElement("div");
+    row.className = "btn-row";
+    for (const act of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn ${act.variant || "btn-secondary"} btn-xs`;
+      btn.textContent = act.label;
+      btn.addEventListener("click", act.onClick);
+      row.appendChild(btn);
+    }
+    li.appendChild(row);
+  }
+
+  return li;
+}
+
+export function updateChatCommandPreview() {
+  const typeSel = $("onb-cmd-type");
+  const targetInp = $("onb-cmd-target");
+  const preview = $("onb-cmd-preview");
+  if (!typeSel || !targetInp || !preview) return;
+
+  const cmdType = typeSel.value || "task";
+  let target = targetInp.value.trim();
+  if (!target) {
+    if (cmdType === "pr") {
+      const repo = $("run-repo")?.value.trim() || "";
+      const prNum = $("run-pr")?.value.trim() || "";
+      if (/^https?:\/\/.+\/pull\/\d+/i.test(repo)) target = repo;
+      else if (repo && prNum) target = `https://github.com/${repo}/pull/${prNum}`;
+      else target = "https://github.com/org/repo/pull/99";
+    } else {
+      const ticket = $("run-ticket")?.value.trim() || "";
+      const spaceHost = getActiveProfile() ? $("f-backlogSpaceHost")?.value.trim() : "";
+      if (ticket) target = ticket;
+      else if (spaceHost) target = `https://${spaceHost}/view/PROJ-123`;
+      else target = "https://<space>.backlog.com/view/PROJ-123";
+    }
+  }
+  preview.textContent = `${cmdType} ${target}`;
+}
+
+export async function loadSetupStatus() {
+  const card = $("onboarding-card");
+  const list = $("onboarding-steps");
+  const badge = $("onboarding-progress-badge");
+  const sub = $("onboarding-summary-sub");
+  if (!card || !list || !badge) return;
+
+  try {
+    const status = await api("/api/setup-status");
+    badge.textContent = status.allCoreReady
+      ? `Ready ${status.completedCoreSteps}/${status.totalCoreSteps}`
+      : `Setup ${status.completedCoreSteps}/${status.totalCoreSteps}`;
+    badge.className = "tag tabular " + (status.allCoreReady ? "tag-ok" : "tag-warn");
+
+    if (sub) {
+      sub.textContent = status.allCoreReady
+        ? "All setup checks passed. Expand anytime to build daily chat commands."
+        : "Complete the remaining setup items below once, then run daily commands in Antigravity / Claude Code chat.";
+    }
+
+    if (!userToggledCard) {
+      card.open = !status.allCoreReady;
+    }
+
+    list.innerHTML = "";
+
+    // Step 1: Global installer (Skill + Trigger Rules + CLI)
+    const linkedAgents = [
+      status.install.antigravity ? "Antigravity" : null,
+      status.install.claude ? "Claude Code" : null,
+    ].filter(Boolean);
+    const installDetail = status.install.ready
+      ? `Linked for ${linkedAgents.join(" + ")} & global pr-delivery CLI.`
+      : `Run once in ${status.repoRoot}: ${status.install.installCmd}`;
+    list.appendChild(
+      buildStepRow({
+        done: status.install.ready,
+        title: "1. Link Global Trigger Rules & CLI",
+        detail: installDetail,
+        actions: status.install.ready
+          ? []
+          : [
+              {
+                label: "Copy Install Cmd",
+                variant: "btn-primary",
+                onClick: () => copyText(`cd ${status.repoRoot} && ${status.install.installCmd}`, "Copied install command."),
+              },
+            ],
+      })
+    );
+
+    // Step 2: Workspace Apps & Backend
+    const wsDetail = status.workspace.ready
+      ? `Workspace "${status.workspace.profileName}" has App URL, Working Directory & Backend configured.`
+      : `Missing in "${status.workspace.profileName}": ${status.workspace.missingItems.join(", ")}.`;
+    list.appendChild(
+      buildStepRow({
+        done: status.workspace.ready,
+        title: "2. Configure Project Apps & Backend",
+        detail: wsDetail,
+        actions: [
+          {
+            label: status.workspace.ready ? "Edit Apps & Env" : "Open Apps & Env",
+            variant: status.workspace.ready ? "btn-ghost" : "btn-primary",
+            onClick: () => jumpToEnvField(!status.workspace.hasAppsOrFe ? "f-feUrl" : !status.workspace.hasBe ? "f-beUrl" : "f-feCwd"),
+          },
+        ],
+      })
+    );
+
+    // Step 3: Backlog Space + API Key
+    const bkDetail = status.backlog.ready
+      ? "Backlog Space Host & API key saved securely (mode 0600)."
+      : !status.backlog.hasSpaceHost && !status.backlog.hasApiKey
+        ? "Set Backlog Space Host & API key in Apps & Env to fetch tickets automatically."
+        : !status.backlog.hasSpaceHost
+          ? "Set Backlog Space Host (e.g. team.backlog.com) in Apps & Env."
+          : "Paste your Backlog API key in Apps & Env (stored locally, mode 0600).";
+    list.appendChild(
+      buildStepRow({
+        done: status.backlog.ready,
+        title: "3. Connect Backlog Credentials",
+        detail: bkDetail,
+        actions: [
+          {
+            label: status.backlog.ready ? "Manage Key" : "Set Backlog Key",
+            variant: status.backlog.ready ? "btn-ghost" : "btn-primary",
+            onClick: () => jumpToEnvField(!status.backlog.hasSpaceHost ? "f-backlogSpaceHost" : "f-backlogApiKey"),
+          },
+        ],
+      })
+    );
+
+    // Step 4: Verify Machine (Demo / Evidence) & Optional Auth Sessions
+    const authBits = [
+      status.auth.appAuthReady ? "App Auth ✓" : "App Auth optional",
+      status.auth.githubAuthReady ? "GitHub Auth ✓" : "GitHub Auth optional",
+    ].join(" · ");
+    const verifyDetail = status.verified.ready
+      ? `${status.verified.evidenceRunsCount} evidence run(s) recorded (${authBits}).`
+      : `Run Full-Stack Demo once (~12s) to confirm Playwright video & AC capture works (${authBits}).`;
+    list.appendChild(
+      buildStepRow({
+        done: status.verified.ready,
+        title: "4. Verify Machine & Optional Login Sessions",
+        detail: verifyDetail,
+        actions: [
+          {
+            label: "Run Full-Stack Demo",
+            variant: status.verified.ready ? "btn-ghost" : "btn-primary",
+            onClick: () => hooks.onTriggerAction("visual-verify-demo", {}),
+          },
+          ...(!status.auth.appAuthReady
+            ? [{ label: "Save App Auth", variant: "btn-secondary", onClick: () => hooks.onSavePrimaryAppAuth() }]
+            : []),
+          ...(!status.auth.githubAuthReady
+            ? [
+                {
+                  label: "Save GitHub Auth",
+                  variant: "btn-secondary",
+                  onClick: () => hooks.onTriggerAction("auth-save", { target: "github" }),
+                },
+              ]
+            : []),
+        ],
+      })
+    );
+
+    updateChatCommandPreview();
+  } catch (err) {
+    badge.textContent = "Check error";
+    badge.className = "tag tag-fail";
+    if (sub) sub.textContent = `Could not inspect setup status: ${err.message}`;
+  }
+}
+
+export function initOnboarding() {
+  const card = $("onboarding-card");
+  if (card) {
+    card.addEventListener("toggle", () => {
+      userToggledCard = true;
+    });
+  }
+  $("btn-recheck-setup")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    loadSetupStatus();
+  });
+  $("onb-cmd-type")?.addEventListener("change", updateChatCommandPreview);
+  $("onb-cmd-target")?.addEventListener("input", updateChatCommandPreview);
+  $("run-ticket")?.addEventListener("input", updateChatCommandPreview);
+  $("run-repo")?.addEventListener("input", updateChatCommandPreview);
+  $("run-pr")?.addEventListener("input", updateChatCommandPreview);
+  $("btn-copy-chat-cmd")?.addEventListener("click", () => {
+    const cmd = $("onb-cmd-preview")?.textContent?.trim() || "";
+    if (!cmd) return;
+    copyText(cmd, "Copied chat command — paste into Antigravity (agy) or Claude Code (claude) inside your project repo.");
+  });
+}

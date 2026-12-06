@@ -1280,9 +1280,9 @@ test("Regression (v2.6.6): Same-origin switchApp round-trip isolation, Windows C
       fs.writeFileSync(existingShim, "@echo custom-user-shim\r\n");
       execFileSync(
         "powershell",
-        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(REPO_ROOT, "install.ps1"), "-Yes", "-Agents", "codex"],
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(REPO_ROOT, "install.ps1")],
         {
-          env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome },
+          env: { ...process.env, PR_DELIVERY_HOME: fakeHome },
           stdio: "pipe",
         }
       );

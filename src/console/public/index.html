@@ -80,6 +80,52 @@
           </div>
         </header>
 
+        <!-- Quick Start & Daily Chat Command Guide -->
+        <details id="onboarding-card" class="disclosure panel-card onboarding-card mb-md" open>
+          <summary class="onboarding-head">
+            <span class="onboarding-title-wrap">
+              <span id="onboarding-progress-badge" class="tag tag-warn tabular">Setup 0/4</span>
+              <strong>Quick Start &amp; Daily Chat Commands</strong>
+              <span id="onboarding-summary-sub" class="view-sub">Checking local setup status…</span>
+            </span>
+            <button type="button" id="btn-recheck-setup" class="btn btn-ghost btn-xs">Re-check</button>
+          </summary>
+          <div class="disclosure-body onboarding-grid">
+            <div>
+              <span class="field-caption">One-Time Setup Checklist</span>
+              <ol id="onboarding-steps" class="onb-steps-list mt-xs"></ol>
+            </div>
+            <div id="chat-cmd-box" class="onb-chat-box">
+              <span class="field-caption">Daily Work: Where &amp; How to Start a Task / Bug / PR</span>
+              <p class="onb-callout mt-xs">
+                <strong>Where to type:</strong> Open your <strong>project repository</strong> in
+                <code>Antigravity (agy)</code> or <code>Claude Code (claude)</code> chat
+                <em>(do not type <code>task</code>/<code>bug</code> into raw bash/zsh)</em>.
+              </p>
+              <div class="input-row mt-xs">
+                <select id="onb-cmd-type" aria-label="Daily command type">
+                  <option value="task">task — New feature (OpenSpec + Code + Verify)</option>
+                  <option value="bug">bug — Root cause + Repro test + Fix</option>
+                  <option value="qa">qa — Read-only audit &amp; PM/QA Q&amp;A only</option>
+                  <option value="pr">pr — PR review threads &amp; conflicts</option>
+                  <option value="epic">epic — Multi-PR waves + E2E demo</option>
+                </select>
+                <input id="onb-cmd-target" type="text" placeholder="Paste Backlog URL / KEY-123 or GitHub PR URL" />
+              </div>
+              <div class="onb-cmd-bar mt-xs">
+                <code id="onb-cmd-preview" class="mono">task https://&lt;space&gt;.backlog.com/view/PROJ-123</code>
+                <button type="button" id="btn-copy-chat-cmd" class="btn btn-primary btn-xs">Copy Command</button>
+              </div>
+              <ol class="onb-loop mt-sm">
+                <li>Paste the command in chat → review <strong>Phase 0</strong> code audit &amp; Q&amp;A table.</li>
+                <li>Reply <code>Approve</code> at <strong>Checkpoint 1</strong> to start scoped implementation.</li>
+                <li>Inspect recorded video &amp; AC proofs in <strong>Visual Evidence</strong> tab here.</li>
+                <li>Reply <code>Ship</code> at <strong>Checkpoint 2</strong> to push PR &amp; publish evidence.</li>
+              </ol>
+            </div>
+          </div>
+        </details>
+
         <!-- Multi-App Scope Bar -->
         <div class="scope-bar">
           <div class="scope-group">

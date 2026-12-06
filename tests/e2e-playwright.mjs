@@ -376,6 +376,17 @@ test("E2E (Playwright): Delivery Console live UI smoke test (4 tabs, multi-app b
 
     await page.goto(baseUrl, { waitUntil: "networkidle" });
 
+    // Quick Start Onboarding Checklist & Interactive Daily Chat Command Builder
+    await page.waitForSelector("#onboarding-steps .onb-step");
+    assert.equal(await page.locator("#onboarding-steps .onb-step").count(), 4);
+    await page.evaluate(() => {
+      const card = document.getElementById("onboarding-card");
+      if (card) card.open = true;
+    });
+    await page.selectOption("#onb-cmd-type", "bug");
+    await page.fill("#onb-cmd-target", "PROJ-456");
+    assert.equal(await page.locator("#onb-cmd-preview").textContent(), "bug PROJ-456");
+
     assert.equal(await page.locator("#run-repo").inputValue(), "org/adv-repo");
     assert.equal(await page.locator("#btn-auth-save").textContent(), "Save Auth (Advertiser)");
 

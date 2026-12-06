@@ -29,6 +29,7 @@ isAllowedLocalRequest,
 listEvidenceRuns,
 resolveSafeEvidenceFile,
 } from "../src/console/server.js";
+import { inspectSetupStatus } from "../src/console/setup-status.js";
 import {
 auditNetworkOrigin
 } from "../src/env-orchestrator.js";
@@ -547,7 +548,17 @@ test("Feature (v2.6.0): Redesigned Console UI contains zero 'AI' branding and wi
     assert.equal(/\bAI\b/.test(content), false, `Found forbidden 'AI' wording in Console UI file: ${file}`);
   }
   const html = fs.readFileSync(path.join(pubDir, "index.html"), "utf-8");
-  for (const id of ["verify-apps-chips", "run-port-policy", "apps-registry-list", "evidence-compare-select", "unsaved-bar"]) {
+  for (const id of [
+    "onboarding-card",
+    "onboarding-steps",
+    "onb-cmd-type",
+    "onb-cmd-preview",
+    "verify-apps-chips",
+    "run-port-policy",
+    "apps-registry-list",
+    "evidence-compare-select",
+    "unsaved-bar",
+  ]) {
     assert.ok(html.includes(`id="${id}"`), `Expected redesigned Console UI element #${id}`);
   }
 });
@@ -707,6 +718,126 @@ test("Regression (v2.6.1): Strict app working-dir isolation, per-app PR repo rou
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
     await new Promise<void>((r) => liveSrv.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.7.3): Console GET /api/setup-status accurately reports real local setup readiness", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v273-setup-"));
+  const fakeHome = path.join(tmp, "home");
+  const appDir = path.join(tmp, "app-fe");
+  const evRoot = path.join(tmp, "evidence");
+  const cfgPath = path.join(tmp, "config.json");
+  fs.mkdirSync(fakeHome, { recursive: true });
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(evRoot, { recursive: true });
+
+  const prevHome = process.env.PR_DELIVERY_HOME;
+  const prevBkKey = process.env.BACKLOG_API_KEY;
+  const prevGhAuth = process.env.PR_DELIVERY_GITHUB_AUTH;
+  try {
+    process.env.PR_DELIVERY_HOME = fakeHome;
+    delete process.env.BACKLOG_API_KEY;
+    delete process.env.PR_DELIVERY_GITHUB_AUTH;
+
+    // 1. Fresh empty machine -> 0/4 core steps complete
+    const emptyCfg = saveConfig({ evidenceRoot: evRoot }, cfgPath);
+    const emptyStatus = inspectSetupStatus(emptyCfg, REPO_ROOT, { homeDir: fakeHome });
+    assert.equal(emptyStatus.install.ready, false);
+    assert.equal(emptyStatus.workspace.ready, false);
+    assert.equal(emptyStatus.backlog.ready, false);
+    assert.equal(emptyStatus.verified.ready, false);
+    assert.equal(emptyStatus.completedCoreSteps, 0);
+    assert.equal(emptyStatus.allCoreReady, false);
+
+    // 2. Populate skill + rule + CLI + workspace + Backlog + auth + 1 evidence run -> 4/4 ready!
+    fs.mkdirSync(path.join(fakeHome, ".gemini", "config", "skills", "pr-delivery"), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, ".gemini", "config", "skills", "pr-delivery", "SKILL.md"), "# ok\n");
+    fs.mkdirSync(path.join(fakeHome, ".gemini", "config", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, ".gemini", "config", "rules", "pr-delivery-triggers.md"), "# ok\n");
+    fs.mkdirSync(path.join(fakeHome, ".local", "bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, ".local", "bin", process.platform === "win32" ? "pr-delivery.cmd" : "pr-delivery"),
+      "#!/bin/sh\n"
+    );
+    const appAuth = path.join(tmp, "app.auth.json");
+    const ghAuth = path.join(tmp, "gh.auth.json");
+    fs.writeFileSync(appAuth, '{"cookies":[],"origins":[]}\n');
+    fs.writeFileSync(ghAuth, '{"cookies":[],"origins":[]}\n');
+    fs.mkdirSync(path.join(evRoot, "demo-run-1"), { recursive: true });
+
+    saveConfig(
+      {
+        evidenceRoot: evRoot,
+        activeProfileId: "ws1",
+        integrations: {
+          backlogSpaceHost: "demo.backlog.com",
+          backlogApiKey: "synthetic_setup_key_273",
+          githubAuthState: ghAuth,
+        },
+        profiles: [
+          {
+            id: "ws1",
+            name: "Ready Workspace",
+            repo: "org/app",
+            envMode: "fe-local-be-dev",
+            portPolicy: "strict",
+            feUrl: "",
+            beUrl: "https://dev-api.example.com",
+            feHealthUrl: "",
+            beHealthUrl: "",
+            feCmd: "",
+            feCwd: "",
+            beCmd: "",
+            beCwd: "",
+            verifyScript: "",
+            storageState: "",
+            ignoreOrigins: "",
+            testCmd: "",
+            apps: [
+              {
+                id: "advertiser",
+                name: "Advertiser",
+                url: "http://localhost:5173",
+                healthUrl: "",
+                cmd: "",
+                cwd: appDir,
+                storageState: appAuth,
+                testCmd: "",
+                repo: "org/advertiser",
+              },
+            ],
+          },
+        ],
+      },
+      cfgPath
+    );
+
+    const { server } = createConsoleServer({ configPath: cfgPath });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const res = await fetch(`${base}/api/setup-status`);
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as ReturnType<typeof inspectSetupStatus>;
+      assert.equal(data.install.ready, true);
+      assert.equal(data.workspace.ready, true);
+      assert.equal(data.backlog.ready, true);
+      assert.equal(data.auth.appAuthReady, true);
+      assert.equal(data.auth.githubAuthReady, true);
+      assert.equal(data.verified.ready, true);
+      assert.equal(data.completedCoreSteps, 4);
+      assert.equal(data.allCoreReady, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.PR_DELIVERY_HOME;
+    else process.env.PR_DELIVERY_HOME = prevHome;
+    if (prevBkKey === undefined) delete process.env.BACKLOG_API_KEY;
+    else process.env.BACKLOG_API_KEY = prevBkKey;
+    if (prevGhAuth === undefined) delete process.env.PR_DELIVERY_GITHUB_AUTH;
+    else process.env.PR_DELIVERY_GITHUB_AUTH = prevGhAuth;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

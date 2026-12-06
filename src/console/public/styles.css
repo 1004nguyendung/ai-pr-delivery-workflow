@@ -752,3 +752,106 @@ dialog::backdrop {
 .lightbox-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 0.75rem; }
 .lightbox-head h2 { margin: 0; font-size: 0.98rem; }
 #lightbox-img { display: block; max-width: 100%; max-height: 78vh; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+
+/* QUICK START ONBOARDING */
+.onboarding-card {
+  border-color: rgba(99, 102, 241, 0.28);
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.05), var(--surface) 55%);
+}
+.onboarding-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.onboarding-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-right: auto;
+}
+.onboarding-title-wrap strong { font-size: 0.88rem; color: var(--text); }
+.onboarding-title-wrap .view-sub { margin: 0; font-size: 0.78rem; }
+.onboarding-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 1080px) { .onboarding-grid { grid-template-columns: 1fr; } }
+
+.onb-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.onb-step {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.onb-step.is-done { opacity: 0.85; border-color: rgba(16, 185, 129, 0.24); }
+.onb-step-main { display: flex; align-items: flex-start; gap: 0.55rem; min-width: 0; flex: 1 1 240px; }
+.onb-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex: none;
+  margin-top: 1px;
+}
+.onb-step-copy { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.onb-step-copy strong { font-size: 0.8rem; color: var(--text); }
+.onb-step-copy .view-sub { margin: 0; font-size: 0.74rem; word-break: break-word; }
+
+.onb-chat-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 0.85rem;
+}
+.onb-callout {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.onb-callout strong { color: var(--text); }
+.onb-cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: #060608;
+  border: 1px solid var(--border-strong);
+}
+.onb-cmd-bar code {
+  font-size: 0.78rem;
+  color: var(--accent-text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.onb-loop {
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.75rem;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+.onb-loop strong { color: var(--text); }

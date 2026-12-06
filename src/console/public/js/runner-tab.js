@@ -14,6 +14,7 @@ const MAX_TERMINAL_LINES = 2000;
 let hooks = {
   onReloadConfig: async () => {},
   onLoadEvidence: async () => {},
+  onRefreshSetup: async () => {},
 };
 
 export function configureRunnerTab(nextHooks) {
@@ -313,6 +314,7 @@ function attachToJob(jobId) {
     await refreshJobs();
     if (currentJob.evidenceRunId && currentJob.status === "passed") {
       showToast("Verification passed. Open Visual Board to inspect recordings and AC proofs.");
+      hooks.onRefreshSetup();
     }
     if (currentJob.action === "openspec-init-local" || currentJob.action === "openspec-archive") {
       loadOpenSpec();
@@ -326,6 +328,7 @@ function attachToJob(jobId) {
         );
       } else {
         await hooks.onReloadConfig();
+        hooks.onRefreshSetup();
         showToast(
           currentJob.action === "auth-save"
             ? "Saved auth session & synced path into workspace settings."
@@ -363,6 +366,11 @@ export async function triggerAction(action, params = {}) {
   } catch (err) {
     showToast(err.message, true);
   }
+}
+
+export function triggerPrimaryAppAuthSave() {
+  const target = resolveAuthButtonTargetApp();
+  triggerAction("auth-save", target && target.id !== "default" ? { appId: target.id } : {});
 }
 
 export function initRunnerTab() {

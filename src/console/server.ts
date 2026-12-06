@@ -25,6 +25,7 @@ import {
 } from "./config-store.js";
 import { listEvidenceRuns, resolveSafeEvidenceDir, resolveSafeEvidenceFile } from "./evidence-store.js";
 import { JobRunner } from "./runner.js";
+import { inspectSetupStatus } from "./setup-status.js";
 
 export { listEvidenceRuns, resolveSafeEvidenceDir, resolveSafeEvidenceFile };
 
@@ -282,6 +283,10 @@ export function createConsoleServer({
 
       if (req.method === "GET" && pathname === "/api/config") {
         return sendJson(res, 200, { config: redactConfigForClient(loadConfig(configPath)), configPath });
+      }
+      if (req.method === "GET" && pathname === "/api/setup-status") {
+        const cfg = loadConfig(configPath);
+        return sendJson(res, 200, inspectSetupStatus(cfg, repoRoot));
       }
       if (req.method === "PUT" && pathname === "/api/config") {
         const saved = saveConfig(await readJsonBody<Partial<DeliveryConfig>>(req), configPath);
