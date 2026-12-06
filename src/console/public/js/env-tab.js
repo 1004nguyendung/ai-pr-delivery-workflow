@@ -1,3 +1,4 @@
+import { applyLanguage, t } from "./i18n.js";
 import {
   $,
   api,
@@ -66,7 +67,7 @@ export function renderAppsRegistryEditor() {
     const authBtn = document.createElement("button");
     authBtn.type = "button";
     authBtn.className = "btn btn-ghost btn-xs";
-    authBtn.textContent = "Save Auth";
+    authBtn.textContent = t("env.appLogin");
     authBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -81,7 +82,7 @@ export function renderAppsRegistryEditor() {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn btn-danger btn-xs";
-    delBtn.textContent = "Remove";
+    delBtn.textContent = t("env.appRemove");
     delBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -94,21 +95,9 @@ export function renderAppsRegistryEditor() {
     sum.append(titleWrap, actions);
 
     const body = document.createElement("div");
-    body.className = "disclosure-body form-grid";
+    body.className = "disclosure-body";
 
-    const fields = [
-      ["id", "App ID (slug)", "text", "advertiser | publisher | admin"],
-      ["name", "Display Name", "text", "Advertiser Portal"],
-      ["url", "Frontend URL (explicit port)", "url", "http://localhost:5173"],
-      ["healthUrl", "Health URL (optional)", "url", "http://localhost:5173"],
-      ["cwd", "Working Directory", "text", "/path/to/app-repo"],
-      ["cmd", "Start Command (supports $PORT)", "text", "yarn dev --port $PORT --strictPort"],
-      ["storageState", "Auth Session (*.auth.json)", "text", `~/.pr-delivery-${p.id}-${app.id}.auth.json`],
-      ["testCmd", "Test Command (blank = auto-detect)", "text", "yarn test"],
-      ["repo", "GitHub Repo (optional override)", "text", "org/app-repo"],
-    ];
-
-    for (const [key, labelText, inputType, placeholder] of fields) {
+    const buildField = ([key, labelText, inputType, placeholder]) => {
       const lbl = document.createElement("label");
       const sp = document.createElement("span");
       sp.textContent = labelText;
@@ -124,12 +113,46 @@ export function renderAppsRegistryEditor() {
         setDirty(true);
       });
       lbl.append(sp, inp);
-      body.appendChild(lbl);
-    }
+      return lbl;
+    };
 
+    const primaryGrid = document.createElement("div");
+    primaryGrid.className = "form-grid";
+    const primaryFields = [
+      ["name", t("env.appName"), "text", "Advertiser Portal"],
+      ["url", t("env.appUrl"), "url", "http://localhost:5174"],
+      ["cwd", t("env.appFolder"), "text", "/path/to/app-repo"],
+    ];
+    for (const f of primaryFields) primaryGrid.appendChild(buildField(f));
+
+    const adv = document.createElement("details");
+    adv.className = "disclosure mt-sm";
+    const advSum = document.createElement("summary");
+    advSum.textContent = t("env.advApps");
+    const advGrid = document.createElement("div");
+    advGrid.className = "disclosure-body form-grid";
+    const advancedFields = [
+      ["id", "App ID (slug)", "text", "advertiser | publisher | admin"],
+      ["cmd", "Start Command (supports $PORT)", "text", "yarn dev --port $PORT --strictPort"],
+      ["testCmd", "Test Command (blank = auto-detect)", "text", "yarn test"],
+      ["healthUrl", "Health URL (blank = same as Frontend URL)", "url", "http://localhost:5174"],
+      ["storageState", "Login Session File (auto-managed)", "text", `~/.pr-delivery-${p.id}-${app.id}.auth.json`],
+      ["repo", "GitHub Repo (blank = use workspace repo)", "text", "org/app-repo"],
+    ];
+    for (const f of advancedFields) advGrid.appendChild(buildField(f));
+    adv.append(advSum, advGrid);
+
+    body.append(primaryGrid, adv);
     entry.append(sum, body);
     list.appendChild(entry);
   });
+}
+
+function syncLocalBeFieldsVisibility() {
+  const wrap = $("local-be-fields");
+  const modeSel = $("f-envMode");
+  if (!wrap || !modeSel) return;
+  wrap.hidden = modeSel.value !== "fullstack-local";
 }
 
 function addAppToProfile(presetKey = null) {
@@ -211,6 +234,7 @@ export function populateEnvForm() {
   const repoInput = $("run-repo");
   repoInput.value = p.repo || "";
   repoInput.dataset.autoFilled = "true";
+  syncLocalBeFieldsVisibility();
   renderAppsRegistryEditor();
   hooks.onConfigUpdated();
   setDirty(false);
@@ -252,9 +276,29 @@ function collectFormIntoConfig() {
 export async function loadConfig() {
   const data = await api("/api/config");
   state.config = data.config;
+  const preferredLang = state.config.language === "vi" ? "vi" : "en";
+  applyLanguage(preferredLang);
   $("config-path-label").textContent = data.configPath;
   renderProfileDropdown();
   populateEnvForm();
+}
+
+export async function setConsoleLanguage(lang) {
+  const normalized = lang === "vi" ? "vi" : "en";
+  applyLanguage(normalized);
+  if (state.config) {
+    state.config.language = normalized;
+    renderAppsRegistryEditor();
+    hooks.onConfigUpdated();
+    if (!state.envDirty) {
+      try {
+        const data = await api("/api/config", { method: "PUT", body: JSON.stringify(state.config) });
+        state.config = data.config;
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  }
 }
 
 async function persistConfig(msg = "Workspace settings saved.") {
@@ -318,6 +362,81 @@ export function initEnvTab() {
     btn.addEventListener("click", () => addAppToProfile(btn.dataset.addPreset));
   }
   $("btn-add-custom-app").addEventListener("click", () => addAppToProfile(null));
+  $("f-envMode")?.addEventListener("change", syncLocalBeFieldsVisibility);
+  $("btn-lang-en")?.addEventListener("click", () => setConsoleLanguage("en"));
+  $("btn-lang-vi")?.addEventListener("click", () => setConsoleLanguage("vi"));
+
+  $("btn-auto-detect")?.addEventListener("click", async () => {
+    const folderInput = $("detect-folder-input");
+    const note = $("detect-result-note");
+    const folder = folderInput?.value.trim() || "";
+    if (!folder) {
+      showToast("Paste a local project folder path first.", true);
+      folderInput?.focus();
+      return;
+    }
+    try {
+      const { detected } = await api("/api/detect-workspace", {
+        method: "POST",
+        body: JSON.stringify({ path: folder }),
+      });
+      const p = getActiveProfile();
+      if (!p) return;
+
+      if (detected.workspaceName && (!p.name || p.name === "Default Workspace" || p.name.startsWith("Workspace "))) {
+        p.name = detected.workspaceName;
+        $("f-name").value = p.name;
+      }
+      if (detected.repo) {
+        p.repo = detected.repo;
+        $("f-repo").value = p.repo;
+      }
+      if (Array.isArray(detected.apps) && detected.apps.length > 0) {
+        p.apps = detected.apps;
+      }
+      if (detected.beUrl && !$("f-beUrl").value.trim()) {
+        p.beUrl = detected.beUrl;
+        $("f-beUrl").value = p.beUrl;
+      }
+      if (detected.beCwd) {
+        p.beCwd = detected.beCwd;
+        $("f-beCwd").value = p.beCwd;
+      }
+      if (detected.beCmd) {
+        p.beCmd = detected.beCmd;
+        $("f-beCmd").value = p.beCmd;
+      }
+      if (detected.beTestCmd) {
+        p.beTestCmd = detected.beTestCmd;
+        $("f-beTestCmd").value = p.beTestCmd;
+      }
+      if (detected.envMode) {
+        p.envMode = detected.envMode;
+        $("f-envMode").value = p.envMode;
+        syncLocalBeFieldsVisibility();
+      }
+
+      renderAppsRegistryEditor();
+      setDirty(true);
+
+      if (note) {
+        note.hidden = false;
+        note.textContent = detected.notes.join(" · ");
+      }
+      showToast(
+        detected.apps.length > 0
+          ? `Detected ${detected.apps.length} app(s). Click Save Changes to apply.`
+          : "Folder scanned. Review fields and click Save Changes."
+      );
+    } catch (err) {
+      if (note) {
+        note.hidden = false;
+        note.textContent = err.message;
+      }
+      showToast(err.message, true);
+    }
+  });
+
   $("env-form").addEventListener("input", () => setDirty(true));
   $("env-form").addEventListener("change", () => setDirty(true));
 

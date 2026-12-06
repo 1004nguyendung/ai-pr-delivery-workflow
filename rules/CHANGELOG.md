@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.8.0` — 2026-12-07 (Auto-Detect Workspace Setup, Simplified Minimal Env UI & Full VI/EN Language Support)
+- **Zero-Friction Workspace Auto-Detector (`src/console/workspace-detector.ts`, `POST /api/detect-workspace`):**
+  - Scans any local project folder (monorepo `apps/*` or single frontend/backend repo) to automatically fill Workspace Name, GitHub Repo (supports HTTPS + SSH host aliases), frontend portals, Vite/Next explicit ports, Start/Test commands, auto-managed auth paths, and public `*_API_URL` from `.env*` without ever reading secrets.
+- **Simplified Minimal `Apps & Environments` UI (`src/console/public/index.html`, `js/env-tab.js`):**
+  - Replaced overwhelming 25-field wall with 4 clean steps: (1) Auto-Detect from Project Folder, (2) Frontend Apps (only 3 visible fields: Name, URL, Folder + Login button), (3) Backend & Environment (3 visible fields; local BE fields shown only in `fullstack-local`), (4) Backlog Connection (2 fields). All advanced overrides (`Start/Test Cmd`, `Health URL`, `Auth Session file`, `Port Policy`, `Slack Webhook`, `Storage Paths`) stay 100% preserved inside collapsible `Advanced` sections — zero breaking changes to config schema or CLI.
+- **Vietnamese (`VI` / `EN`) Support Across Console UI & Chat Skill (`js/i18n.js`, `src/console/config-store.ts`, `skills/pr-delivery/SKILL.md`, `rules/global-triggers.md`):**
+  - Added `EN | VI` toggle in the Console sidebar footer (persisted as `language` in `~/.pr-delivery-config.json`).
+  - Added Response Language Rule in `SKILL.md` and `rules/global-triggers.md` so chat reports (Phase 0 Audit, Q&A Table, OpenSpec Summary, Checkpoints 1 & 2) automatically respond in clear Vietnamese whenever `language === "vi"` or the user prompt/Backlog ticket is Vietnamese.
+  - Verified **47/47** unit/integration tests + **3/3** Playwright E2E tests (including `VI`/`EN` switch & zero-`AI` branding check).
+
 ### `v2.7.4` — 2026-12-07 (Monorepo OpenSpec & Lockfile Root Resolution)
 - **Monorepo Sub-App Support (`src/openspec-bridge.ts`, `src/commands/intake.ts`, `src/console/runner-commands.ts`):**
   - Added `resolveOpenSpecRoot()` so running `openspec list | validate | scaffold | archive | init-local` from a monorepo sub-app directory (e.g. `<repo>/apps/advertiser`) automatically walks up within the enclosing `.git` boundary to discover `<repo>/openspec/` instead of failing with `No openspec/ directory found` or creating duplicate nested `openspec/` folders. Never escapes above `.git` or outside non-Git directories.

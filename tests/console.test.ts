@@ -30,6 +30,7 @@ listEvidenceRuns,
 resolveSafeEvidenceFile,
 } from "../src/console/server.js";
 import { inspectSetupStatus } from "../src/console/setup-status.js";
+import { detectWorkspaceFromPath, parseGitRemoteSlug } from "../src/console/workspace-detector.js";
 import {
 auditNetworkOrigin
 } from "../src/env-orchestrator.js";
@@ -838,6 +839,96 @@ test("Feature (v2.7.3): Console GET /api/setup-status accurately reports real lo
     else process.env.BACKLOG_API_KEY = prevBkKey;
     if (prevGhAuth === undefined) delete process.env.PR_DELIVERY_GITHUB_AUTH;
     else process.env.PR_DELIVERY_GITHUB_AUTH = prevGhAuth;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.8.0): Workspace Auto-Detector scans monorepo/single apps, SSH host alias & safe API URL + VI/EN language config", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "detect-ws-"));
+  const cfgPath = path.join(tmp, "config.json");
+  try {
+    // 1. Parse SSH host alias + HTTPS git remotes accurately
+    assert.equal(parseGitRemoteSlug("git@github.com-itify-pul:AdPulHQ/adpul-frontend.git"), "AdPulHQ/adpul-frontend");
+    assert.equal(parseGitRemoteSlug("https://github.com/org/platform-web.git"), "org/platform-web");
+
+    // 2. Synthetic Turborepo monorepo (3 Vite portals + 1 non-FE shared pkg + .env.local with public API URL + secret)
+    const mono = path.join(tmp, "adpul-frontend");
+    const advDir = path.join(mono, "apps", "advertiser");
+    const pubDir = path.join(mono, "apps", "publisher");
+    const admDir = path.join(mono, "apps", "admin");
+    const sharedDir = path.join(mono, "packages", "shared");
+    for (const d of [advDir, pubDir, admDir, sharedDir]) fs.mkdirSync(d, { recursive: true });
+    execFileSync("git", ["-C", mono, "init", "-q"]);
+    execFileSync("git", ["-C", mono, "remote", "add", "origin", "git@github.com-itify-pul:AdPulHQ/adpul-frontend.git"]);
+    fs.writeFileSync(path.join(mono, "yarn.lock"), "# yarn lock\n");
+    fs.writeFileSync(
+      path.join(mono, ".env.local"),
+      "VITE_API_BASE_URL=https://dev-api.adpul.example\nSECRET_TOKEN=never_touch_this\n"
+    );
+
+    const writeViteApp = (dir: string, name: string, port: number) => {
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name, scripts: { dev: "vite", test: "vitest run" }, devDependencies: { vite: "6.0.0" } })
+      );
+      fs.writeFileSync(path.join(dir, "vite.config.ts"), `export default { server: { port: ${port} } };\n`);
+    };
+    writeViteApp(advDir, "advertiser", 5174);
+    writeViteApp(pubDir, "publisher", 5173);
+    writeViteApp(admDir, "admin", 5175);
+    fs.writeFileSync(path.join(sharedDir, "package.json"), JSON.stringify({ name: "shared", scripts: { dev: "tsup --watch" } }));
+
+    const detected = detectWorkspaceFromPath(mono);
+    assert.equal(detected.isMonorepo, true);
+    assert.equal(detected.repo, "AdPulHQ/adpul-frontend");
+    assert.equal(detected.packageManager, "yarn");
+    assert.equal(detected.beUrl, "https://dev-api.adpul.example");
+    assert.equal(detected.envMode, "fe-local-be-dev");
+    assert.equal(detected.apps.length, 3);
+    assert.deepEqual(
+      detected.apps.map((a) => [a.id, a.url, a.cmd, a.testCmd]),
+      [
+        ["admin", "http://localhost:5175", "yarn dev --port $PORT --strictPort", "yarn test"],
+        ["advertiser", "http://localhost:5174", "yarn dev --port $PORT --strictPort", "yarn test"],
+        ["publisher", "http://localhost:5173", "yarn dev --port $PORT --strictPort", "yarn test"],
+      ]
+    );
+
+    // 3. Live Console API: POST /api/detect-workspace + language persistence in PUT /api/config
+    const { server } = createConsoleServer({ configPath: cfgPath });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const detRes = await fetch(`${base}/api/detect-workspace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: mono }),
+      });
+      assert.equal(detRes.status, 200);
+      const detJson = (await detRes.json()) as { detected: ReturnType<typeof detectWorkspaceFromPath> };
+      assert.equal(detJson.detected.apps.length, 3);
+      assert.equal(detJson.detected.repo, "AdPulHQ/adpul-frontend");
+
+      const badRes = await fetch(`${base}/api/detect-workspace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: path.join(tmp, "missing-folder") }),
+      });
+      assert.equal(badRes.status, 400);
+
+      const putRes = await fetch(`${base}/api/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language: "vi" }),
+      });
+      assert.equal(putRes.status, 200);
+      const cfgRes = await fetch(`${base}/api/config`);
+      const cfgJson = (await cfgRes.json()) as { config: { language?: string } };
+      assert.equal(cfgJson.config.language, "vi");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

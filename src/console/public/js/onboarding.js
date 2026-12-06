@@ -1,3 +1,4 @@
+import { getLang, t } from "./i18n.js";
 import { $, api, getActiveProfile, selectTab, showToast } from "./state.js";
 
 let hooks = {
@@ -110,9 +111,7 @@ export async function loadSetupStatus() {
     badge.className = "tag tabular " + (status.allCoreReady ? "tag-ok" : "tag-warn");
 
     if (sub) {
-      sub.textContent = status.allCoreReady
-        ? "All setup checks passed. Expand anytime to build daily chat commands."
-        : "Complete the remaining setup items below once, then run daily commands in Antigravity / Claude Code chat.";
+      sub.textContent = status.allCoreReady ? t("onb.allReadySub") : t("onb.pendingSub");
     }
 
     if (!userToggledCard) {
@@ -120,6 +119,7 @@ export async function loadSetupStatus() {
     }
 
     list.innerHTML = "";
+    const isVi = getLang() === "vi";
 
     // Step 1: Global installer (Skill + Trigger Rules + CLI)
     const linkedAgents = [
@@ -127,18 +127,22 @@ export async function loadSetupStatus() {
       status.install.claude ? "Claude Code" : null,
     ].filter(Boolean);
     const installDetail = status.install.ready
-      ? `Linked for ${linkedAgents.join(" + ")} & global pr-delivery CLI.`
-      : `Run once in ${status.repoRoot}: ${status.install.installCmd}`;
+      ? isVi
+        ? `Đã liên kết ${linkedAgents.join(" + ")} và lệnh pr-delivery toàn máy.`
+        : `Linked for ${linkedAgents.join(" + ")} & global pr-delivery CLI.`
+      : isVi
+        ? `Chạy 1 lần tại ${status.repoRoot}: ${status.install.installCmd}`
+        : `Run once in ${status.repoRoot}: ${status.install.installCmd}`;
     list.appendChild(
       buildStepRow({
         done: status.install.ready,
-        title: "1. Link Global Trigger Rules & CLI",
+        title: t("onb.step1Title"),
         detail: installDetail,
         actions: status.install.ready
           ? []
           : [
               {
-                label: "Copy Install Cmd",
+                label: t("onb.btnCopyInstall"),
                 variant: "btn-primary",
                 onClick: () => copyText(`cd ${status.repoRoot} && ${status.install.installCmd}`, "Copied install command."),
               },
@@ -148,18 +152,22 @@ export async function loadSetupStatus() {
 
     // Step 2: Workspace Apps & Backend
     const wsDetail = status.workspace.ready
-      ? `Workspace "${status.workspace.profileName}" has App URL, Working Directory & Backend configured.`
-      : `Missing in "${status.workspace.profileName}": ${status.workspace.missingItems.join(", ")}.`;
+      ? isVi
+        ? `Dự án "${status.workspace.profileName}" đã có đủ App URL, thư mục và Backend.`
+        : `Workspace "${status.workspace.profileName}" has App URL, Working Directory & Backend configured.`
+      : isVi
+        ? `Còn thiếu trong "${status.workspace.profileName}": ${status.workspace.missingItems.join(", ")}.`
+        : `Missing in "${status.workspace.profileName}": ${status.workspace.missingItems.join(", ")}.`;
     list.appendChild(
       buildStepRow({
         done: status.workspace.ready,
-        title: "2. Configure Project Apps & Backend",
+        title: t("onb.step2Title"),
         detail: wsDetail,
         actions: [
           {
-            label: status.workspace.ready ? "Edit Apps & Env" : "Open Apps & Env",
+            label: status.workspace.ready ? t("onb.btnEditEnv") : t("onb.btnOpenEnv"),
             variant: status.workspace.ready ? "btn-ghost" : "btn-primary",
-            onClick: () => jumpToEnvField(!status.workspace.hasAppsOrFe ? "f-feUrl" : !status.workspace.hasBe ? "f-beUrl" : "f-feCwd"),
+            onClick: () => jumpToEnvField(!status.workspace.hasAppsOrFe ? "detect-folder-input" : !status.workspace.hasBe ? "f-beUrl" : "detect-folder-input"),
           },
         ],
       })
@@ -167,20 +175,28 @@ export async function loadSetupStatus() {
 
     // Step 3: Backlog Space + API Key
     const bkDetail = status.backlog.ready
-      ? "Backlog Space Host & API key saved securely (mode 0600)."
+      ? isVi
+        ? "Đã lưu an toàn Backlog Space Host và API key (mode 0600)."
+        : "Backlog Space Host & API key saved securely (mode 0600)."
       : !status.backlog.hasSpaceHost && !status.backlog.hasApiKey
-        ? "Set Backlog Space Host & API key in Apps & Env to fetch tickets automatically."
+        ? isVi
+          ? "Nhập Backlog Space Host & API key ở tab Cài đặt dự án để tự lấy ticket."
+          : "Set Backlog Space Host & API key in Apps & Env to fetch tickets automatically."
         : !status.backlog.hasSpaceHost
-          ? "Set Backlog Space Host (e.g. team.backlog.com) in Apps & Env."
-          : "Paste your Backlog API key in Apps & Env (stored locally, mode 0600).";
+          ? isVi
+            ? "Nhập Backlog Space Host (vd team.backlog.com) ở tab Cài đặt dự án."
+            : "Set Backlog Space Host (e.g. team.backlog.com) in Apps & Env."
+          : isVi
+            ? "Dán Backlog API key ở tab Cài đặt dự án (lưu cục bộ, mode 0600)."
+            : "Paste your Backlog API key in Apps & Env (stored locally, mode 0600).";
     list.appendChild(
       buildStepRow({
         done: status.backlog.ready,
-        title: "3. Connect Backlog Credentials",
+        title: t("onb.step3Title"),
         detail: bkDetail,
         actions: [
           {
-            label: status.backlog.ready ? "Manage Key" : "Set Backlog Key",
+            label: status.backlog.ready ? t("onb.btnManageKey") : t("onb.btnSetBacklog"),
             variant: status.backlog.ready ? "btn-ghost" : "btn-primary",
             onClick: () => jumpToEnvField(!status.backlog.hasSpaceHost ? "f-backlogSpaceHost" : "f-backlogApiKey"),
           },
@@ -190,30 +206,34 @@ export async function loadSetupStatus() {
 
     // Step 4: Verify Machine (Demo / Evidence) & Optional Auth Sessions
     const authBits = [
-      status.auth.appAuthReady ? "App Auth ✓" : "App Auth optional",
-      status.auth.githubAuthReady ? "GitHub Auth ✓" : "GitHub Auth optional",
+      status.auth.appAuthReady ? "App Auth ✓" : isVi ? "Đăng nhập App (tùy chọn)" : "App Auth optional",
+      status.auth.githubAuthReady ? "GitHub Auth ✓" : isVi ? "Đăng nhập GitHub (tùy chọn)" : "GitHub Auth optional",
     ].join(" · ");
     const verifyDetail = status.verified.ready
-      ? `${status.verified.evidenceRunsCount} evidence run(s) recorded (${authBits}).`
-      : `Run Full-Stack Demo once (~12s) to confirm Playwright video & AC capture works (${authBits}).`;
+      ? isVi
+        ? `Đã có ${status.verified.evidenceRunsCount} lượt quay bằng chứng (${authBits}).`
+        : `${status.verified.evidenceRunsCount} evidence run(s) recorded (${authBits}).`
+      : isVi
+        ? `Chạy thử Demo 1 lần (~12s) để chắc chắn máy quay được video & ảnh AC (${authBits}).`
+        : `Run Full-Stack Demo once (~12s) to confirm Playwright video & AC capture works (${authBits}).`;
     list.appendChild(
       buildStepRow({
         done: status.verified.ready,
-        title: "4. Verify Machine & Optional Login Sessions",
+        title: t("onb.step4Title"),
         detail: verifyDetail,
         actions: [
           {
-            label: "Run Full-Stack Demo",
+            label: t("onb.btnRunDemo"),
             variant: status.verified.ready ? "btn-ghost" : "btn-primary",
             onClick: () => hooks.onTriggerAction("visual-verify-demo", {}),
           },
           ...(!status.auth.appAuthReady
-            ? [{ label: "Save App Auth", variant: "btn-secondary", onClick: () => hooks.onSavePrimaryAppAuth() }]
+            ? [{ label: t("onb.btnSaveAppAuth"), variant: "btn-secondary", onClick: () => hooks.onSavePrimaryAppAuth() }]
             : []),
           ...(!status.auth.githubAuthReady
             ? [
                 {
-                  label: "Save GitHub Auth",
+                  label: t("onb.btnSaveGhAuth"),
                   variant: "btn-secondary",
                   onClick: () => hooks.onTriggerAction("auth-save", { target: "github" }),
                 },

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify-linux:
-    name: Linux — Typecheck, 46 Unit/Integration Tests, OpenSpec & Security
+    name: Linux — Typecheck, 47 Unit/Integration Tests, OpenSpec & Security
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,7 +32,7 @@ jobs:
       - name: Run strict TypeScript typecheck
         run: yarn typecheck
 
-      - name: Run unified test suite (46 tests)
+      - name: Run unified test suite (47 tests)
         run: yarn test
 
       - name: Run OpenSpec strict validation
@@ -60,7 +60,7 @@ jobs:
       - name: Run strict TypeScript typecheck
         run: yarn typecheck
 
-      - name: Run unified test suite on Windows (46 tests, includes install.ps1 backup/check/uninstall)
+      - name: Run unified test suite on Windows (47 tests, includes install.ps1 backup/check/uninstall)
         run: yarn test
 
       - name: Run OpenSpec strict validation

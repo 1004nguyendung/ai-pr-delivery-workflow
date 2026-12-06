@@ -54,8 +54,11 @@ export interface IntegrationsConfig {
   githubAuthState?: string;
 }
 
+export type UiLanguage = "en" | "vi";
+
 export interface DeliveryConfig {
   version: number;
+  language?: UiLanguage;
   activeProfileId: string;
   evidenceRoot: string;
   usageLogFile: string;
@@ -78,6 +81,7 @@ export function defaultEvidenceRoot(): string {
 export function createDefaultConfig(): DeliveryConfig {
   return {
     version: 1,
+    language: "en",
     activeProfileId: "default",
     evidenceRoot: defaultEvidenceRoot(),
     usageLogFile: defaultUsageLogPath(),
@@ -239,8 +243,10 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
     }
   }
   const activeProfileId = raw?.activeProfileId && seen.has(raw.activeProfileId) ? raw.activeProfileId : profiles[0].id;
+  const language: UiLanguage = raw?.language === "vi" ? "vi" : "en";
   return {
     version: 1,
+    language,
     activeProfileId,
     evidenceRoot: expandHomePath(raw?.evidenceRoot) || fallback.evidenceRoot,
     usageLogFile: expandHomePath(raw?.usageLogFile) || fallback.usageLogFile,

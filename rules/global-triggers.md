@@ -19,3 +19,6 @@ Whenever the user starts a message with one of these short triggers (or pastes a
    - If any blocker/ambiguity exists → **HALT** and output a compact Q&A table (Option A/B + recommended default) ready to send to PM/PO/QA/Reviewer.
    - If `qa` was invoked → **STOP** right after the Q&A report.
    - If `0 blockers` (or after user confirms defaults / pastes PM answers) → proceed automatically to the type-specific Checkpoint 1 (`bug`, `task`, `epic`, or `pr`).
+
+## Response Language
+- Respect `language` in `~/.pr-delivery-config.json` (`"vi"` or `"en"`). If `language` is `"vi"` — or if the user prompt or Backlog ticket is in Vietnamese — write all Phase 0 audit findings, Q&A tables, OpenSpec summaries, and Checkpoint prompts in clear Vietnamese (keeping code identifiers, `file:line` references, and repo commit/PR conventions intact).

@@ -24,7 +24,7 @@
         </div>
 
         <label class="ws-picker">
-          <span class="field-caption">Workspace</span>
+          <span class="field-caption" data-i18n="sidebar.workspace">Workspace</span>
           <select id="header-profile-select" aria-label="Active workspace profile"></select>
         </label>
       </div>
@@ -32,26 +32,26 @@
       <nav class="nav-list" role="tablist" aria-label="Console views">
         <button type="button" role="tab" id="tab-runner" class="nav-btn" aria-selected="true" data-panel="panel-runner">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
-          <span>Workspace</span>
+          <span data-i18n="nav.runner">Workspace</span>
         </button>
         <button type="button" role="tab" id="tab-env" class="nav-btn" aria-selected="false" data-panel="panel-env">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-          <span>Apps &amp; Env</span>
+          <span data-i18n="nav.env">Apps &amp; Env</span>
         </button>
         <button type="button" role="tab" id="tab-evidence" class="nav-btn" aria-selected="false" data-panel="panel-evidence">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg>
-          <span>Visual Evidence</span>
+          <span data-i18n="nav.evidence">Visual Evidence</span>
         </button>
         <button type="button" role="tab" id="tab-logs" class="nav-btn" aria-selected="false" data-panel="panel-logs">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-          <span>Delivery Metrics</span>
+          <span data-i18n="nav.logs">Delivery Metrics</span>
         </button>
       </nav>
 
       <div class="sidebar-health">
         <div class="health-head">
-          <span class="field-caption">Live Services</span>
-          <button type="button" id="btn-ping-health" class="btn-link">Ping</button>
+          <span class="field-caption" data-i18n="sidebar.liveServices">Live Services</span>
+          <button type="button" id="btn-ping-health" class="btn-link" data-i18n="sidebar.ping">Ping</button>
         </div>
         <div id="health-pills-list" class="health-stack" aria-live="polite">
           <div class="health-row"><span class="dot dot-muted"></span><span>Loading…</span></div>
@@ -60,6 +60,10 @@
 
       <div class="sidebar-foot">
         <span class="foot-meta">127.0.0.1 · Local-only</span>
+        <div class="lang-switch" role="group" aria-label="Console &amp; chat language">
+          <button type="button" id="btn-lang-en" class="lang-btn is-active" aria-pressed="true">EN</button>
+          <button type="button" id="btn-lang-vi" class="lang-btn" aria-pressed="false">VI</button>
+        </div>
       </div>
     </aside>
 
@@ -71,8 +75,8 @@
       <section id="panel-runner" class="view-panel" role="tabpanel" aria-labelledby="tab-runner">
         <header class="view-header">
           <div>
-            <h1>Workspace Runner</h1>
-            <p class="view-sub">Run OpenSpec, Ticket/PR intake, multi-app visual verification, security scans, and tests.</p>
+            <h1 data-i18n="runner.title">Workspace Runner</h1>
+            <p class="view-sub" data-i18n="runner.sub">Run OpenSpec, Ticket/PR intake, multi-app visual verification, security scans, and tests.</p>
           </div>
           <div class="header-badges">
             <span id="badge-env-mode" class="tag tag-neutral">fe-local-be-dev</span>
@@ -85,22 +89,21 @@
           <summary class="onboarding-head">
             <span class="onboarding-title-wrap">
               <span id="onboarding-progress-badge" class="tag tag-warn tabular">Setup 0/4</span>
-              <strong>Quick Start &amp; Daily Chat Commands</strong>
+              <strong data-i18n="onb.heading">Quick Start &amp; Daily Chat Commands</strong>
               <span id="onboarding-summary-sub" class="view-sub">Checking local setup status…</span>
             </span>
-            <button type="button" id="btn-recheck-setup" class="btn btn-ghost btn-xs">Re-check</button>
+            <button type="button" id="btn-recheck-setup" class="btn btn-ghost btn-xs" data-i18n="onb.recheck">Re-check</button>
           </summary>
           <div class="disclosure-body onboarding-grid">
             <div>
-              <span class="field-caption">One-Time Setup Checklist</span>
+              <span class="field-caption" data-i18n="onb.checklistCaption">One-Time Setup Checklist</span>
               <ol id="onboarding-steps" class="onb-steps-list mt-xs"></ol>
             </div>
             <div id="chat-cmd-box" class="onb-chat-box">
-              <span class="field-caption">Daily Work: Where &amp; How to Start a Task / Bug / PR</span>
+              <span class="field-caption" data-i18n="onb.dailyCaption">Daily Work: Where &amp; How to Start a Task / Bug / PR</span>
               <p class="onb-callout mt-xs">
-                <strong>Where to type:</strong> Open your <strong>project repository</strong> in
-                <code>Antigravity (agy)</code> or <code>Claude Code (claude)</code> chat
-                <em>(do not type <code>task</code>/<code>bug</code> into raw bash/zsh)</em>.
+                <strong data-i18n="onb.wherePrefix">Where to type:</strong>
+                <span data-i18n="onb.whereBody">Open your project repository in Antigravity (agy) or Claude Code (claude) chat (do not type task/bug into raw bash/zsh).</span>
               </p>
               <div class="input-row mt-xs">
                 <select id="onb-cmd-type" aria-label="Daily command type">
@@ -114,13 +117,13 @@
               </div>
               <div class="onb-cmd-bar mt-xs">
                 <code id="onb-cmd-preview" class="mono">task https://&lt;space&gt;.backlog.com/view/PROJ-123</code>
-                <button type="button" id="btn-copy-chat-cmd" class="btn btn-primary btn-xs">Copy Command</button>
+                <button type="button" id="btn-copy-chat-cmd" class="btn btn-primary btn-xs" data-i18n="onb.copyCmd">Copy Command</button>
               </div>
               <ol class="onb-loop mt-sm">
-                <li>Paste the command in chat → review <strong>Phase 0</strong> code audit &amp; Q&amp;A table.</li>
-                <li>Reply <code>Approve</code> at <strong>Checkpoint 1</strong> to start scoped implementation.</li>
-                <li>Inspect recorded video &amp; AC proofs in <strong>Visual Evidence</strong> tab here.</li>
-                <li>Reply <code>Ship</code> at <strong>Checkpoint 2</strong> to push PR &amp; publish evidence.</li>
+                <li data-i18n="onb.loop1">Paste the command in chat -> review Phase 0 code audit &amp; Q&amp;A table.</li>
+                <li data-i18n="onb.loop2">Reply Approve at Checkpoint 1 to start scoped implementation.</li>
+                <li data-i18n="onb.loop3">Inspect recorded video &amp; AC proofs in Visual Evidence tab here.</li>
+                <li data-i18n="onb.loop4">Reply Ship at Checkpoint 2 to push PR &amp; publish evidence.</li>
               </ol>
             </div>
           </div>
@@ -290,23 +293,38 @@
       <section id="panel-env" class="view-panel" role="tabpanel" aria-labelledby="tab-env" hidden>
         <header class="view-header">
           <div>
-            <h1>Apps &amp; Environments</h1>
-            <p class="view-sub">Configure multi-app frontends (Advertiser, Publisher, Admin), shared Backend, and port safety. Stored outside Git at <code id="config-path-label">~/.pr-delivery-config.json</code> (mode <code>0600</code>).</p>
+            <h1 data-i18n="env.title">Apps &amp; Environments</h1>
+            <p class="view-sub"><span data-i18n="env.sub">Paste your project folder once to auto-detect portals, ports &amp; commands. Stored outside Git (mode 0600).</span> <code id="config-path-label">~/.pr-delivery-config.json</code></p>
           </div>
           <div class="btn-row">
-            <button type="button" id="btn-new-profile" class="btn btn-secondary btn-sm">+ New Workspace</button>
-            <button type="button" id="btn-delete-profile" class="btn btn-danger btn-sm">Delete</button>
-            <button type="button" id="btn-save-config" class="btn btn-primary btn-sm">Save Changes</button>
+            <button type="button" id="btn-new-profile" class="btn btn-secondary btn-sm" data-i18n="env.newWorkspace">+ New Workspace</button>
+            <button type="button" id="btn-delete-profile" class="btn btn-danger btn-sm" data-i18n="env.delete">Delete</button>
+            <button type="button" id="btn-save-config" class="btn btn-primary btn-sm" data-i18n="env.save">Save Changes</button>
           </div>
         </header>
 
         <form id="env-form" class="env-layout" novalidate>
-          <!-- Card A: Multi-App Frontend Registry -->
+          <!-- Card 1: Auto-Detect From Local Folder -->
+          <div class="panel-card detect-card">
+            <div class="card-head">
+              <div>
+                <h2 data-i18n="env.detectTitle">1. Auto-Detect From Project Folder</h2>
+                <p class="view-sub" data-i18n="env.detectSub">Paste your local repository path (monorepo or single app) to auto-fill portals, ports, commands, GitHub repo, and public API URL.</p>
+              </div>
+            </div>
+            <div class="input-row mt-sm">
+              <input id="detect-folder-input" type="text" placeholder="/Users/you/workspace/my-frontend-repo" aria-label="Project repository folder path" />
+              <button type="button" id="btn-auto-detect" class="btn btn-primary btn-sm" data-i18n="env.detectBtn">Auto-Detect Project</button>
+            </div>
+            <div id="detect-result-note" class="status-note mt-xs" hidden></div>
+          </div>
+
+          <!-- Card 2: Frontend Apps -->
           <div class="panel-card">
             <div class="card-head">
               <div>
-                <h2>Frontend Apps (Multi-App Registry)</h2>
-                <p class="view-sub">Declare every frontend portal in this system once. Tickets automatically route to the affected app(s) with dedicated ports &amp; auth sessions.</p>
+                <h2 data-i18n="env.appsTitle">2. Frontend Apps</h2>
+                <p class="view-sub" data-i18n="env.appsSub">Only App Name, URL (with port), and Folder are needed. Start/Test commands, Health URL &amp; login session files are auto-managed.</p>
               </div>
               <div class="btn-row">
                 <button type="button" class="btn btn-secondary btn-xs" data-add-preset="advertiser">+ Advertiser</button>
@@ -319,145 +337,174 @@
             <div id="apps-registry-list" class="apps-list mt-sm"></div>
 
             <!-- Single-FE quick fields shown when apps[] is empty -->
-            <div id="single-fe-fallback" class="form-grid mt-sm">
-              <label>
-                <span>Primary Frontend URL</span>
-                <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
-              </label>
-              <label>
-                <span>Frontend Working Directory</span>
-                <input id="f-feCwd" type="text" placeholder="/path/to/frontend" />
-              </label>
-              <label>
-                <span>Frontend Start Command</span>
-                <input id="f-feCmd" type="text" placeholder="yarn dev --port $PORT --strictPort" />
-              </label>
-              <label>
-                <span>Frontend Auth State (*.auth.json)</span>
-                <input id="f-storageState" type="text" placeholder="~/.pr-delivery-app.auth.json" />
-              </label>
-              <label>
-                <span>Frontend Health URL (override)</span>
-                <input id="f-feHealthUrl" type="url" placeholder="http://localhost:5173" />
-              </label>
-              <label>
-                <span>FE Test Command (blank = auto-detect)</span>
-                <input id="f-feTestCmd" type="text" placeholder="yarn test" />
-              </label>
+            <div id="single-fe-fallback" class="mt-sm">
+              <div class="form-grid">
+                <label>
+                  <span data-i18n="env.appUrl">Frontend URL (with port)</span>
+                  <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
+                </label>
+                <label>
+                  <span data-i18n="env.appFolder">App Folder</span>
+                  <input id="f-feCwd" type="text" placeholder="/path/to/frontend" />
+                </label>
+              </div>
+              <details class="disclosure mt-sm">
+                <summary data-i18n="env.advApps">Advanced overrides (Start cmd, Test cmd, Health URL, Login file, Repo)</summary>
+                <div class="disclosure-body form-grid">
+                  <label>
+                    <span>Frontend Start Command</span>
+                    <input id="f-feCmd" type="text" placeholder="yarn dev --port $PORT --strictPort" />
+                  </label>
+                  <label>
+                    <span>FE Test Command (blank = auto-detect)</span>
+                    <input id="f-feTestCmd" type="text" placeholder="yarn test" />
+                  </label>
+                  <label>
+                    <span>Frontend Health URL (override)</span>
+                    <input id="f-feHealthUrl" type="url" placeholder="http://localhost:5173" />
+                  </label>
+                  <label>
+                    <span>Login Session File (auto-managed)</span>
+                    <input id="f-storageState" type="text" placeholder="~/.pr-delivery-app.auth.json" />
+                  </label>
+                </div>
+              </details>
             </div>
           </div>
 
-          <!-- Card B: Workspace Core & Backend -->
+          <!-- Card 3: Backend & Environment -->
           <div class="panel-card">
             <div class="card-head">
-              <h2>Workspace, Backend &amp; Port Policy</h2>
+              <div>
+                <h2 data-i18n="env.backendTitle">3. Backend &amp; Environment</h2>
+                <p class="view-sub" data-i18n="env.backendSub">Select whether your frontend talks to a deployed Dev/Staging backend or a local backend.</p>
+              </div>
             </div>
             <div class="form-grid mt-sm">
               <label>
-                <span>Workspace Name</span>
+                <span data-i18n="env.wsName">Workspace Name</span>
                 <input id="f-name" type="text" placeholder="e.g. AdPlatform Local" required />
               </label>
               <label>
-                <span>Environment Topology</span>
+                <span data-i18n="env.envMode">Backend Mode</span>
                 <select id="f-envMode">
-                  <option value="fe-local-be-dev">fe-local-be-dev — Local FE(s) → Deployed Dev BE</option>
-                  <option value="fullstack-local">fullstack-local — Local FE(s) + Local BE</option>
-                  <option value="deployed">deployed — Live deployed domain(s)</option>
+                  <option value="fe-local-be-dev">Remote Dev/Staging Backend (Local FE → Dev BE)</option>
+                  <option value="fullstack-local">Local Backend + Local Frontend</option>
+                  <option value="deployed">Live Deployed URLs only</option>
                 </select>
               </label>
               <label>
-                <span>Port Conflict Policy</span>
-                <select id="f-portPolicy">
-                  <option value="strict">strict — Block if another branch/process holds the port</option>
-                  <option value="ephemeral">ephemeral — Auto-assign isolated free ports for parallel runs</option>
-                  <option value="replace">replace — Stop foreign port owner before spawning</option>
-                </select>
-              </label>
-              <label>
-                <span>Default GitHub Repo (owner/repo)</span>
-                <input id="f-repo" type="text" placeholder="org/platform-repo" />
-              </label>
-              <label>
-                <span>Backend API URL</span>
+                <span data-i18n="env.beUrl">Backend API URL</span>
                 <input id="f-beUrl" type="url" placeholder="https://dev-api.example.com or http://localhost:8080" />
               </label>
+            </div>
+
+            <!-- Only shown when envMode === fullstack-local -->
+            <div id="local-be-fields" class="form-grid mt-sm" hidden>
               <label>
-                <span>Backend Health URL (override)</span>
-                <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/health" />
-              </label>
-              <label>
-                <span>Backend Working Directory</span>
+                <span data-i18n="env.beCwd">Backend Folder</span>
                 <input id="f-beCwd" type="text" placeholder="/path/to/backend" />
               </label>
               <label>
-                <span>Backend Start Command</span>
+                <span data-i18n="env.beCmd">Backend Start Command</span>
                 <input id="f-beCmd" type="text" placeholder="./gradlew bootRun" />
               </label>
-              <label>
-                <span>BE Test Command (blank = auto-detect)</span>
-                <input id="f-beTestCmd" type="text" placeholder="./gradlew test or pytest" />
-              </label>
-              <label>
-                <span>Fallback Test Command</span>
-                <input id="f-testCmd" type="text" placeholder="Optional global fallback" />
-              </label>
-              <label>
-                <span>Verify Script Path (.mjs)</span>
-                <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
-              </label>
-              <label>
-                <span>Ignored 3rd-Party Origins (CSV)</span>
-                <input id="f-ignoreOrigins" type="text" placeholder="auth0.com, api.stripe.com" />
-              </label>
             </div>
+
+            <details id="env-advanced-details" class="disclosure mt-md">
+              <summary data-i18n="env.advEnv">Advanced Environment, Repo &amp; Port Policy</summary>
+              <div class="disclosure-body form-grid">
+                <label>
+                  <span>Default GitHub Repo (owner/repo)</span>
+                  <input id="f-repo" type="text" placeholder="org/platform-repo" />
+                </label>
+                <label>
+                  <span>Port Conflict Policy</span>
+                  <select id="f-portPolicy">
+                    <option value="strict">strict — Block if another branch/process holds the port</option>
+                    <option value="ephemeral">ephemeral — Auto-assign isolated free ports for parallel runs</option>
+                    <option value="replace">replace — Stop foreign port owner before spawning</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Backend Health URL (override)</span>
+                  <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/health" />
+                </label>
+                <label>
+                  <span>BE Test Command (blank = auto-detect)</span>
+                  <input id="f-beTestCmd" type="text" placeholder="./gradlew test or pytest" />
+                </label>
+                <label>
+                  <span>Fallback Test Command</span>
+                  <input id="f-testCmd" type="text" placeholder="Optional global fallback" />
+                </label>
+                <label>
+                  <span>Verify Script Path (.mjs)</span>
+                  <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
+                </label>
+                <label>
+                  <span>Ignored 3rd-Party Origins (CSV)</span>
+                  <input id="f-ignoreOrigins" type="text" placeholder="auth0.com, api.stripe.com" />
+                </label>
+              </div>
+            </details>
           </div>
 
-          <!-- Card C: Integrations & Storage -->
+          <!-- Card 4: Backlog Connection -->
           <div class="panel-card">
             <div class="card-head">
-              <h2>Integrations, Credentials &amp; Storage</h2>
+              <div>
+                <h2 data-i18n="env.backlogTitle">4. Backlog Connection</h2>
+                <p class="view-sub" data-i18n="env.backlogSub">Required once so ticket links (task / bug / qa) fetch full descriptions, comments, and attachments automatically.</p>
+              </div>
             </div>
             <div class="form-grid mt-sm">
               <label>
-                <span>Backlog Space Host</span>
+                <span data-i18n="env.bkHost">Backlog Space Host</span>
                 <input id="f-backlogSpaceHost" type="text" placeholder="your-team.backlog.com" />
               </label>
               <label>
-                <span>Backlog API Key (0600, redacted)</span>
+                <span data-i18n="env.bkKey">Backlog API Key (saved locally, mode 0600)</span>
                 <div class="input-row">
                   <input id="f-backlogApiKey" type="password" autocomplete="off" placeholder="Paste API key (blank to keep)" />
                   <button type="button" id="btn-clear-backlog-key" class="btn btn-ghost btn-xs">Clear</button>
                 </div>
               </label>
-              <label>
-                <span>GitHub Auth State (*.auth.json)</span>
-                <input id="f-githubAuthState" type="text" placeholder="~/.pr-delivery-github.auth.json" />
-              </label>
-              <label>
-                <span>Slack Alert Webhook (0600, redacted)</span>
-                <div class="input-row">
-                  <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/…" />
-                  <button type="button" id="btn-clear-webhook" class="btn btn-ghost btn-xs">Clear</button>
-                </div>
-              </label>
-              <label>
-                <span>Evidence Output Directory</span>
-                <input id="f-evidenceRoot" type="text" />
-              </label>
-              <label>
-                <span>Usage Log File Path</span>
-                <input id="f-usageLogFile" type="text" />
-              </label>
             </div>
+
+            <details class="disclosure mt-md">
+              <summary data-i18n="env.advStorage">Optional Alerts, GitHub Login &amp; Storage Paths</summary>
+              <div class="disclosure-body form-grid">
+                <label>
+                  <span>GitHub Login Session File (auto-managed)</span>
+                  <input id="f-githubAuthState" type="text" placeholder="~/.pr-delivery-github.auth.json" />
+                </label>
+                <label>
+                  <span>Slack Alert Webhook (0600, redacted)</span>
+                  <div class="input-row">
+                    <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/…" />
+                    <button type="button" id="btn-clear-webhook" class="btn btn-ghost btn-xs">Clear</button>
+                  </div>
+                </label>
+                <label>
+                  <span>Evidence Output Directory</span>
+                  <input id="f-evidenceRoot" type="text" />
+                </label>
+                <label>
+                  <span>Usage Log File Path</span>
+                  <input id="f-usageLogFile" type="text" />
+                </label>
+              </div>
+            </details>
           </div>
         </form>
 
         <!-- Non-blocking Unsaved Changes Bar -->
         <div id="unsaved-bar" class="unsaved-bar" hidden>
-          <span>You have unsaved workspace changes.</span>
+          <span data-i18n="env.unsaved">You have unsaved workspace changes.</span>
           <div class="btn-row">
-            <button type="button" id="btn-discard-env" class="btn btn-ghost btn-sm">Discard</button>
-            <button type="button" id="btn-save-env-float" class="btn btn-primary btn-sm">Save Changes</button>
+            <button type="button" id="btn-discard-env" class="btn btn-ghost btn-sm" data-i18n="env.discard">Discard</button>
+            <button type="button" id="btn-save-env-float" class="btn btn-primary btn-sm" data-i18n="env.save">Save Changes</button>
           </div>
         </div>
       </section>
@@ -466,8 +513,8 @@
       <section id="panel-evidence" class="view-panel" role="tabpanel" aria-labelledby="tab-evidence" hidden>
         <header class="view-header">
           <div>
-            <h1 id="evidence-run-title">Visual Evidence</h1>
-            <p class="view-sub">Recorded cursor &amp; subtitle walkthroughs, DOM-boxed AC proofs, Before/After diffs, and live API origin logs.</p>
+            <h1 id="evidence-run-title" data-i18n="evidence.title">Visual Evidence</h1>
+            <p class="view-sub" data-i18n="evidence.sub">Recorded cursor &amp; subtitle walkthroughs, DOM-boxed AC proofs, Before/After diffs, and live API origin logs.</p>
           </div>
           <div class="btn-row">
             <select id="evidence-run-select" aria-label="Select evidence run"></select>

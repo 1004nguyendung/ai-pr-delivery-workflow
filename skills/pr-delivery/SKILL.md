@@ -21,6 +21,11 @@ Resolve the canonical realpath of this `SKILL.md` first (dereferencing symlinks 
 
 Read the applicable rule files before executing each step.
 
+## Response Language Rule (`VI` / `EN`)
+- Check `language` in `~/.pr-delivery-config.json` (set via the Console `EN | VI` toggle).
+- If `language` is `"vi"` — **or** if the user's message or the Backlog ticket description is written in Vietnamese — ALWAYS write all chat reports (**Phase 0 Audit**, **Affected Apps Matrix notes**, **Q&A Table**, **Step 1 OpenSpec Summary**, **Checkpoint 1 & Checkpoint 2 prompts**, and **Step 4/5 Summary**) in **clear, natural Vietnamese**.
+- Keep code identifiers, `file:line` paths, OpenSpec structural keywords (`ADDED`/`MODIFIED`/`WHEN`/`THEN`), git commits, and PR descriptions aligned with the target repository's conventions.
+
 ---
 
 ## Shorthand Command Routing (Zero Boilerplate Prompting)

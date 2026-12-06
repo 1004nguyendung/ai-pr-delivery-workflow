@@ -425,6 +425,17 @@ test("E2E (Playwright): Delivery Console live UI smoke test (4 tabs, multi-app b
       assert.equal(/\bAI\b/.test(bodyText), false, `Found forbidden 'AI' text on ${tabId}`);
     }
 
+    // Verify VI / EN toggle switches Console UI cleanly without horizontal overflow or forbidden 'AI' wording
+    await page.click("#btn-lang-vi");
+    await page.waitForFunction(() => document.getElementById("tab-env")?.textContent?.includes("Cài đặt dự án"));
+    await page.click("#tab-env");
+    const viBodyText = await page.evaluate(() => document.body.innerText);
+    assert.equal(/\bAI\b/.test(viBodyText), false, "Found forbidden 'AI' text in VI mode");
+    assert.equal(await page.locator("#detect-folder-input").count(), 1);
+    assert.equal(await page.locator("#btn-auto-detect").count(), 1);
+    await page.click("#btn-lang-en");
+    await page.waitForFunction(() => document.getElementById("tab-env")?.textContent?.includes("Apps & Env"));
+
     assert.deepEqual(consoleErrors, []);
     assert.deepEqual(pageErrors, []);
   } finally {

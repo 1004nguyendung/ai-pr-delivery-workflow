@@ -26,6 +26,7 @@ import {
 import { listEvidenceRuns, resolveSafeEvidenceDir, resolveSafeEvidenceFile } from "./evidence-store.js";
 import { JobRunner } from "./runner.js";
 import { inspectSetupStatus } from "./setup-status.js";
+import { detectWorkspaceFromPath } from "./workspace-detector.js";
 
 export { listEvidenceRuns, resolveSafeEvidenceDir, resolveSafeEvidenceFile };
 
@@ -287,6 +288,11 @@ export function createConsoleServer({
       if (req.method === "GET" && pathname === "/api/setup-status") {
         const cfg = loadConfig(configPath);
         return sendJson(res, 200, inspectSetupStatus(cfg, repoRoot));
+      }
+      if (req.method === "POST" && pathname === "/api/detect-workspace") {
+        const body = await readJsonBody<{ path?: string }>(req);
+        const detected = detectWorkspaceFromPath(String(body.path || ""));
+        return sendJson(res, 200, { detected });
       }
       if (req.method === "PUT" && pathname === "/api/config") {
         const saved = saveConfig(await readJsonBody<Partial<DeliveryConfig>>(req), configPath);

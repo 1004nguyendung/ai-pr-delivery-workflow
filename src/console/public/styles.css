@@ -855,3 +855,35 @@ dialog::backdrop {
   gap: 0.22rem;
 }
 .onb-loop strong { color: var(--text); }
+
+/* LANGUAGE TOGGLE & AUTO-DETECT CARD */
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg);
+}
+.lang-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.18rem 0.42rem;
+  cursor: pointer;
+}
+.lang-btn:hover { color: var(--text); }
+.lang-btn.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+.detect-card {
+  border-color: rgba(99, 102, 241, 0.35);
+}
