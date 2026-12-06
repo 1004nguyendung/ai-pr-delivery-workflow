@@ -83,7 +83,7 @@ yarn install && yarn setup:video
 # Bước 2: Link AI Skill, Global Trigger Rule & CLI `pr-delivery` vào ~/.local/bin (tự backup an toàn)
 ./install.sh && ./install.sh --check
 
-# Bước 3: Kiểm tra typecheck + 25 tests + security scan
+# Bước 3: Kiểm tra typecheck + 28 tests + security scan
 yarn typecheck && yarn test && yarn security
 ```
 
@@ -109,7 +109,7 @@ yarn typecheck && yarn test && yarn security
 | :--- | :--- |
 | Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
 | Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
-| Chạy toàn bộ 25 bộ test tự động | `yarn test` |
+| Chạy toàn bộ 28 bộ test tự động | `yarn test` |
 | Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
 | Fetch / tải attachments / comment Backlog ticket | `pr-delivery ticket <BACKLOG_URL \| ISSUE_KEY> [--attachments-dir <dir>] [--comment "<text>"]` |
 | Audit GitHub PR (GraphQL `reviewThreads` + CI gates) | `pr-delivery intake <PR_URL> --strict` |
@@ -140,7 +140,7 @@ ai-pr-delivery-workflow/
 ├── prompts/                    # 5 prompt templates theo từng bước
 ├── docs/                       # Mermaid diagram, Automation Catalog (9/10) & screenshots
 ├── examples/                   # OpenSpec sample & isolated full-stack demo sandbox
-├── tests/all.test.ts           # 25 typed unit & property-based tests (GitHub Actions CI)
+├── tests/all.test.ts           # 28 typed unit & property-based tests (GitHub Actions CI)
 └── tsconfig.json / yarn.lock   # Strict TypeScript config & deterministic Yarn lockfile
 ```
 

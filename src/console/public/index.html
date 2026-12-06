@@ -61,7 +61,16 @@
 
           <div class="action-group">
             <h3>1. OpenSpec Spec-Driven Changes</h3>
-            <div id="openspec-summary" class="openspec-box">Loading OpenSpec workspace…</div>
+            <div class="row-inputs">
+              <label class="inline-select">
+                <span>Repo</span>
+                <select id="run-repo-layer" aria-label="Target repository layer">
+                  <option value="fe">FE Repo (default)</option>
+                  <option value="be">BE Repo</option>
+                </select>
+              </label>
+              <div id="openspec-summary" class="openspec-box" style="flex:1">Loading OpenSpec workspace…</div>
+            </div>
             <div class="row-actions mt-sm">
               <select id="openspec-change-select" aria-label="Select OpenSpec change"></select>
               <button type="button" id="btn-run-openspec" class="btn btn-primary">Validate --strict</button>
@@ -91,8 +100,10 @@
             <div class="row-actions">
               <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Verify</button>
               <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Demo</button>
-              <button type="button" id="btn-auth-save" class="btn btn-secondary">Save Auth</button>
+              <button type="button" id="btn-auth-save" class="btn btn-secondary">Save App Auth</button>
+              <button type="button" id="btn-auth-save-github" class="btn btn-secondary">Save GitHub Auth</button>
               <label class="check-inline"><input id="run-require-api" type="checkbox" checked /> Require API</label>
+              <label class="check-inline"><input id="run-allow-5xx" type="checkbox" /> Allow 5xx</label>
               <label class="check-inline"><input id="run-allow-failed-ac" type="checkbox" /> Allow Failed AC (Before)</label>
               <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed</label>
             </div>
@@ -100,7 +111,10 @@
 
           <div class="action-group">
             <h3>4. Security &amp; Automated Tests</h3>
-            <div class="row-actions">
+            <div class="row-inputs">
+              <input id="run-auto-log-task" type="text" placeholder="Optional Auto-Log Task Ref on FAIL (e.g. PROJ-123)" />
+            </div>
+            <div class="row-actions mt-sm">
               <button type="button" id="btn-run-sec" class="btn btn-secondary">Security Scan</button>
               <button type="button" id="btn-run-sec-staged" class="btn btn-secondary">Scan --staged</button>
               <button type="button" id="btn-run-tests" class="btn btn-secondary">Run Tests</button>
@@ -285,6 +299,7 @@
               <div class="row-inputs">
                 <input id="upload-ticket" type="text" placeholder="Backlog Ticket URL or KEY-123" />
                 <input id="upload-pr" type="text" placeholder="GitHub PR URL or owner/repo#123" />
+                <button type="button" id="btn-upload-fill-runner" class="btn btn-secondary btn-sm">Fill from Runner</button>
                 <label class="check-inline"><input id="upload-pr-body" type="checkbox" /> Update PR Body</label>
                 <label class="check-inline"><input id="upload-cleanup" type="checkbox" /> Clean Local After Upload</label>
                 <button type="button" id="btn-upload-evidence" class="btn btn-primary">Upload Backlog / PR</button>

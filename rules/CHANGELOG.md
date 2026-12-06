@@ -12,6 +12,19 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.5.2` — 2026-12-06 (Deep Audit Hardening: Secret Redaction, Security-Scan Edge Cases, Rule E4 0-AC Block, Fail-Fast Orchestrator & Console Multi-Repo/Auth Parity)
+- **Security & Data Integrity (`P0`):**
+  - `src/ticket-intake.ts`: Redacted `apiKey` inside `backlogGetJson()` catch errors (matching upload/comment/download methods).
+  - `src/security-scan.ts`: Added `--diff-filter=ACMR` to `scanStagedDiff` so `git rm .env` cleanup commits are never blocked; tightened `FORBIDDEN_FILE_RE` to `\.auth\.json$` to eliminate false positives on `locales/*/auth.json` / `oauth.json`; fixed self-repo subdirectory exclusion via `:(top,exclude)`.
+  - `src/visual-driver.ts`: Enforced Rule E4 in `finalize()` by blocking runs with `0` `captureAC()` screenshots by default (opt-out `--allow-zero-ac`); deduplicated `<style id="__ai_verify_style">` on SPA resets; cleaned up orphaned `.webm` on zero-navigation abort.
+  - `src/evidence-uploader.ts` & `src/cli.ts`: Fixed GitHub upload polling (`isGitHubAssetUploading` checks `![Uploading ...]()`) so filenames containing `"uploading"` never hang 60s; added fail-fast on GitHub upload errors, `--max-file-mb` override, `SIGINT`/`SIGTERM` browser teardown in `cmdUpload`, and preserved local `evidence-table.md` when no remote URLs were uploaded.
+  - `src/console/server.ts`: Attached spawn `error` listener to `POST /api/evidence/open` (prevents unhandled `ENOENT` crash on headless Linux/WSL), optimized `listEvidenceRuns()` to stat/sort/slice top 30 before reading file contents, and aligned `.jpeg`/`.webp`/`.gif` MIME & listing support.
+- **Workflow Consistency, Orchestration & Console Completeness (`P1–P2`):**
+  - `src/pr-intake.ts`: Queried PR `comments(last: 20)` and top-level `reviews(last: 20)` so `intake --strict` recognizes evidence uploaded as PR comments and surfaces `CHANGES_REQUESTED` review excerpts.
+  - `src/env-orchestrator.ts`: Added fail-fast early-exit detection + 2KB stdout/stderr tail diagnostics in `waitForUrl()`, injected `REACT_APP_API_URL`/`NUXT_PUBLIC_API_BASE` in `fullstack-local`, and added Windows `taskkill /T /F` escalation.
+  - `src/cli.ts` & `src/console/runner.ts`: Completed `expandHomePath()` (`~/`) coverage across all CLI flags & Console params; improved non-TTY `auth-save` (750ms polling, never overwrites existing state with empty pre-login snapshot); guarded double `done` event emission; added FE/BE repo layer selector, `Save GitHub Auth`, auto-sync of saved auth/scaffold paths into config, `Allow 5xx`, `autoLogTask` UI wiring, and explicit `Fill from Runner` replacing silent cross-posting fallback in Visual Evidence Board.
+  - `skills/pr-delivery/SKILL.md`, `docs/workflow-diagram.md`, `tests/all.test.ts`: Standardized `pr-delivery` CLI invocations and expanded automated test suite to **28 passing tests**.
+
 ### `v2.5.1` — 2026-12-06 (Patch: Tilde Path Expansion, Console Upload PR Guard, Scoped File Input & GHES Assets)
 - `src/console/config-store.ts`, `src/cli.ts`, `src/evidence-uploader.ts`: Added `expandHomePath()` across all `~/` path fields (`githubAuthState`, `storageState`, `evidenceRoot`, `feCwd`, `beCwd`, `verifyScript`, `--out`, `--out-dir`) and emitted explicit `[WARN]` if configured `githubAuthState` is missing.
 - `src/console/public/app.js`: Fixed `#upload-pr` fallback so Backlog-only uploads never pass bare `owner/repo` without PR number; added completion toast for `evidence-upload`.

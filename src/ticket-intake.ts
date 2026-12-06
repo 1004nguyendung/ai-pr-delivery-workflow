@@ -181,7 +181,8 @@ async function backlogGetJson<T>(
       signal: AbortSignal.timeout(15000),
     });
   } catch (err) {
-    throw new Error(`Backlog request failed for ${apiPath}: ${err instanceof Error ? err.message : String(err)}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Backlog request failed for ${apiPath}: ${msg.replaceAll(apiKey, "[REDACTED]")}`);
   }
 
   if (!res.ok) {
@@ -372,11 +373,16 @@ export async function postBacklogComment(
   };
 }
 
-export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string): Promise<NormalizedTicket> {
-  const { spaceOrigin, issueKey } = target;
+export async function fetchBacklogTicket(
+  target: BacklogTarget,
+  apiKey: string,
+  { baseOrigin }: { baseOrigin?: string } = {}
+): Promise<NormalizedTicket> {
+  const { issueKey } = target;
+  const origin = baseOrigin || target.spaceOrigin;
   const [issue, commentPage] = await Promise.all([
-    backlogGetJson<BacklogApiIssue>(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}`, apiKey),
-    fetchAllBacklogComments(spaceOrigin, issueKey, apiKey),
+    backlogGetJson<BacklogApiIssue>(origin, `/api/v2/issues/${encodeURIComponent(issueKey)}`, apiKey),
+    fetchAllBacklogComments(origin, issueKey, apiKey),
   ]);
   const rawComments = commentPage.comments;
 
@@ -387,7 +393,7 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
     const maxChildPages = 3;
     for (let page = 0; page < maxChildPages; page++) {
       try {
-        const kids = await backlogGetJson<BacklogApiIssue[]>(spaceOrigin, "/api/v2/issues", apiKey, {
+        const kids = await backlogGetJson<BacklogApiIssue[]>(origin, "/api/v2/issues", apiKey, {
           "parentIssueId[]": [issue.id],
           count: pageSize,
           offset: page * pageSize,
@@ -429,7 +435,7 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
   return {
     provider: "backlog",
     issueKey: issue.issueKey || issueKey,
-    url: `${spaceOrigin}/view/${issue.issueKey || issueKey}`,
+    url: `${target.spaceOrigin}/view/${issue.issueKey || issueKey}`,
     summary: issue.summary || "",
     issueType: issue.issueType?.name || "",
     status: issue.status?.name || "",

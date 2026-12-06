@@ -3,15 +3,23 @@
  * Uses real [PHASE] / [ENV OK] / [CAPTURE] / exit milestones — ZERO fake log-count percentages.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { parsePrTarget } from "../pr-intake.js";
 import { parseBacklogTarget } from "../ticket-intake.js";
-import { resolveProfileProjectDir, type DeliveryConfig, type ProjectProfile } from "./config-store.js";
+import {
+  expandHomePath,
+  loadConfig,
+  resolveProfileProjectDir,
+  saveConfig,
+  type DeliveryConfig,
+  type ProjectProfile,
+} from "./config-store.js";
 
 export type JobAction =
   | "ticket-fetch"
@@ -207,11 +215,21 @@ export class JobRunner {
     label: string;
     evidenceRunId: string | null;
     shell?: boolean;
+    onSuccess?: () => void;
   } {
     const cli = path.join(this.repoRoot, "bin", "pr-delivery.mjs");
     const env: NodeJS.ProcessEnv = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
     if (this.configPath) env.PR_DELIVERY_CONFIG_FILE = this.configPath;
     if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
+
+    const resolveTargetDir = (): string => {
+      const explicitDir = expandHomePath(String(params.projectDir || ""));
+      if (explicitDir && fs.existsSync(explicitDir)) return explicitDir;
+      const layer = String(params.repoLayer || "").toLowerCase();
+      if (layer === "be" && profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
+      if (layer === "fe" && profile.feCwd && fs.existsSync(profile.feCwd)) return profile.feCwd;
+      return resolveProfileProjectDir(profile, this.repoRoot);
+    };
 
     if (action === "ticket-fetch") {
       const target = parseBacklogTarget(
@@ -250,10 +268,7 @@ export class JobRunner {
     }
 
     if (action === "openspec-init-local") {
-      const explicitDir = String(params.projectDir || "").trim();
-      const targetDir = explicitDir && fs.existsSync(explicitDir)
-        ? explicitDir
-        : resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = resolveTargetDir();
       return {
         cmd: "node",
         args: [cli, "openspec", "init-local", "--project", targetDir],
@@ -265,10 +280,7 @@ export class JobRunner {
     }
 
     if (action === "openspec-validate") {
-      const explicitDir = String(params.projectDir || "").trim();
-      const targetDir = explicitDir && fs.existsSync(explicitDir)
-        ? explicitDir
-        : resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = resolveTargetDir();
       const args = [cli, "openspec", "validate"];
       if (params.changeId) args.push(String(params.changeId));
       args.push("--project", targetDir);
@@ -287,12 +299,10 @@ export class JobRunner {
       if (!changeId) {
         throw new Error("Select a specific OpenSpec change before scaffolding.");
       }
-      const explicitDir = String(params.projectDir || "").trim();
-      const targetDir = explicitDir && fs.existsSync(explicitDir)
-        ? explicitDir
-        : resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = resolveTargetDir();
       const safeId = changeId.replace(/[^a-zA-Z0-9_-]/g, "-");
-      const outPath = String(params.outPath || "").trim() || path.join(config.evidenceRoot, `verify-${safeId}.mjs`);
+      const outPath = expandHomePath(String(params.outPath || "")) || path.join(config.evidenceRoot, `verify-${safeId}.mjs`);
+      const cfgPath = this.configPath;
       return {
         cmd: "node",
         args: [cli, "openspec", "scaffold", changeId, "--project", targetDir, "--out", outPath],
@@ -300,6 +310,19 @@ export class JobRunner {
         env,
         label: `OpenSpec Scaffold (${changeId})`,
         evidenceRunId: null,
+        onSuccess: () => {
+          if (!fs.existsSync(outPath)) return;
+          try {
+            const latest = loadConfig(cfgPath);
+            const targetProfile = latest.profiles.find((p) => p.id === profile.id);
+            if (targetProfile && targetProfile.verifyScript !== outPath) {
+              targetProfile.verifyScript = outPath;
+              saveConfig(latest, cfgPath);
+            }
+          } catch {
+            // best-effort config sync
+          }
+        },
       };
     }
 
@@ -308,10 +331,7 @@ export class JobRunner {
       if (!changeId) {
         throw new Error("Select a specific OpenSpec change before archiving.");
       }
-      const explicitDir = String(params.projectDir || "").trim();
-      const targetDir = explicitDir && fs.existsSync(explicitDir)
-        ? explicitDir
-        : resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = resolveTargetDir();
       const args = [cli, "openspec", "archive", changeId, "--project", targetDir];
       if (params.skipSpecs) args.push("--skip-specs");
       return {
@@ -325,26 +345,52 @@ export class JobRunner {
     }
 
     if (action === "auth-save") {
-      const targetUrl = String(params.url || profile.feUrl || "").trim();
+      const isGithub = String(params.target || "").toLowerCase() === "github";
+      const targetUrl = isGithub
+        ? String(params.url || "https://github.com/login").trim()
+        : String(params.url || profile.feUrl || "").trim();
       if (!targetUrl) {
         throw new Error("Auth Save requires Frontend URL in profile settings (or explicit params.url).");
       }
-      const outPath =
-        String(params.out || profile.storageState || "").trim() ||
-        path.join(config.evidenceRoot, `${profile.id}.auth.json`);
+      const outPath = isGithub
+        ? expandHomePath(String(params.out || config.integrations?.githubAuthState || "")) ||
+          path.join(os.homedir(), ".pr-delivery-github.auth.json")
+        : expandHomePath(String(params.out || profile.storageState || "")) ||
+          path.join(config.evidenceRoot, `${profile.id}.auth.json`);
+      const cfgPath = this.configPath;
       return {
         cmd: "node",
         args: [cli, "auth-save", "--url", targetUrl, "--out", outPath],
         cwd: this.repoRoot,
         env,
-        label: `Save Auth Session (${profile.name})`,
+        label: isGithub ? "Save GitHub Auth Session" : `Save Auth Session (${profile.name})`,
         evidenceRunId: null,
+        onSuccess: () => {
+          if (!fs.existsSync(outPath)) return;
+          try {
+            const latest = loadConfig(cfgPath);
+            if (isGithub) {
+              latest.integrations = { ...latest.integrations, githubAuthState: outPath };
+              saveConfig(latest, cfgPath);
+            } else {
+              const targetProfile = latest.profiles.find((p) => p.id === profile.id);
+              if (targetProfile && targetProfile.storageState !== outPath) {
+                targetProfile.storageState = outPath;
+                saveConfig(latest, cfgPath);
+              }
+            }
+          } catch {
+            // best-effort config sync
+          }
+        },
       };
     }
 
     if (action === "security-scan") {
-      const explicitDir = String(params.targetDir || "").trim();
-      const targetDir = explicitDir || profile.feCwd || profile.beCwd || this.repoRoot;
+      const explicitDir = expandHomePath(String(params.targetDir || ""));
+      const layer = String(params.repoLayer || "").toLowerCase();
+      const layerDir = layer === "be" ? profile.beCwd : layer === "fe" ? profile.feCwd : "";
+      const targetDir = explicitDir || layerDir || profile.feCwd || profile.beCwd || this.repoRoot;
       if (!fs.existsSync(targetDir)) {
         throw new Error(`Security scan target directory does not exist: ${targetDir}`);
       }
@@ -364,7 +410,7 @@ export class JobRunner {
     }
 
     if (action === "run-tests") {
-      const targetDir = resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = resolveTargetDir();
       const customCmd = String(profile.testCmd || "").trim();
       if (customCmd) {
         return {
@@ -403,7 +449,7 @@ export class JobRunner {
     }
 
     if (action === "visual-verify-run") {
-      const script = String(params.verifyScript || profile.verifyScript || "").trim();
+      const script = expandHomePath(String(params.verifyScript || profile.verifyScript || ""));
       if (!script) {
         throw new Error("Visual Verify requires a verify script path in profile settings.");
       }
@@ -423,7 +469,9 @@ export class JobRunner {
       const autoLogTask = String(params.autoLogTask || "").trim();
       if (autoLogTask) args.push("--auto-log-task", autoLogTask);
       if (params.requireApiCalls !== false) args.push("--require-api-calls");
+      if (params.allow5xx) args.push("--allow-5xx");
       if (params.allowFailedAc) args.push("--allow-failed-ac");
+      if (params.allowZeroAc) args.push("--allow-zero-ac");
       if (params.headed) args.push("--headed");
       return {
         cmd: "node",
@@ -453,7 +501,8 @@ export class JobRunner {
       const args = [cli, "upload", runDir];
       if (ticket) args.push("--ticket", ticket);
       if (pr) args.push("--pr", pr);
-      if (params.githubAuth) args.push("--github-auth", String(params.githubAuth));
+      const ghAuth = expandHomePath(String(params.githubAuth || ""));
+      if (ghAuth) args.push("--github-auth", ghAuth);
       if (params.updatePrBody) args.push("--update-pr-body");
       if (params.cleanup) args.push("--cleanup");
       return {
@@ -526,7 +575,10 @@ export class JobRunner {
     wire(child.stdout, "stdout");
     wire(child.stderr, "stderr");
 
+    let settled = false;
     child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
       job.finishedAtMs = Date.now();
       job.finishedAt = new Date(job.finishedAtMs).toISOString();
       job.exitCode = code;
@@ -536,6 +588,11 @@ export class JobRunner {
         job.status = "passed";
         job.completedSteps = job.milestones.length;
         job.phase = "Completed";
+        try {
+          spec.onSuccess?.();
+        } catch {
+          // ignore post-success hook errors
+        }
       } else {
         job.status = "failed";
         job.phase = signal ? `Terminated (${signal})` : `Failed (exit ${code})`;
@@ -545,6 +602,8 @@ export class JobRunner {
     });
 
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       this._appendLog(job, "stderr", `[ALERT] Spawn error: ${err.message}`);
       job.status = "failed";
       job.phase = "Spawn error";
@@ -567,6 +626,8 @@ export class JobRunner {
         try {
           if (process.platform !== "win32" && child.pid) {
             process.kill(-child.pid, signal);
+          } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
+            execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
           } else {
             child.kill(signal);
           }

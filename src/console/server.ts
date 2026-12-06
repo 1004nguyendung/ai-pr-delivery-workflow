@@ -14,6 +14,7 @@ import { listOpenSpecChanges } from "../openspec-bridge.js";
 import { parseUsageLog } from "../usage-log.js";
 import {
   defaultConfigPath,
+  expandHomePath,
   getActiveProfile,
   loadConfig,
   redactConfigForClient,
@@ -37,6 +38,9 @@ const MIME_TYPES: Record<string, string> = {
   ".srt": "text/plain; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
   ".webm": "video/webm",
   ".mp4": "video/mp4",
   ".svg": "image/svg+xml",
@@ -89,48 +93,56 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage, m
 
 export function listEvidenceRuns(evidenceRoot: string) {
   if (!fs.existsSync(evidenceRoot)) return [];
-  return fs
+  const topDirs = fs
     .readdirSync(evidenceRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => {
       const dir = path.join(evidenceRoot, d.name);
-      const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
-      const readOpt = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
-      let networkProof: unknown = null;
-      const npRaw = readOpt("network-proof.json");
-      if (npRaw) {
-        try {
-          networkProof = JSON.parse(npRaw);
-        } catch {
-          networkProof = null;
-        }
-      }
-      let meta: unknown = null;
-      const metaRaw = readOpt("evidence-meta.json");
-      if (metaRaw) {
-        try {
-          meta = JSON.parse(metaRaw);
-        } catch {
-          meta = null;
-        }
-      }
-      const video = files.includes("demo.mp4")
-        ? "demo.mp4"
-        : files.includes("demo.webm")
-          ? "demo.webm"
-          : null;
       return {
         runId: d.name,
+        dir,
         updatedAt: fs.statSync(dir).mtime.toISOString(),
-        video,
-        screenshots: files.filter((f) => f.endsWith(".png") || f.endsWith(".jpg")).sort(),
-        meta,
-        networkProof,
-        evidenceTableMd: readOpt("evidence-table.md"),
       };
     })
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
     .slice(0, 30);
+
+  return topDirs.map(({ runId, dir, updatedAt }) => {
+    const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
+    const readOpt = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
+    let networkProof: unknown = null;
+    const npRaw = readOpt("network-proof.json");
+    if (npRaw) {
+      try {
+        networkProof = JSON.parse(npRaw);
+      } catch {
+        networkProof = null;
+      }
+    }
+    let meta: unknown = null;
+    const metaRaw = readOpt("evidence-meta.json");
+    if (metaRaw) {
+      try {
+        meta = JSON.parse(metaRaw);
+      } catch {
+        meta = null;
+      }
+    }
+    const video = files.includes("demo.mp4")
+      ? "demo.mp4"
+      : files.includes("demo.webm")
+        ? "demo.webm"
+        : null;
+    return {
+      runId,
+      updatedAt,
+      video,
+      screenshots: files.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)).sort(),
+      meta,
+      networkProof,
+      evidenceTableMd: readOpt("evidence-table.md"),
+    };
+  });
 }
 
 export function resolveSafeEvidenceDir(evidenceRoot: string, runId: string | null): string | null {
@@ -207,8 +219,15 @@ export function createConsoleServer({
       if (req.method === "GET" && pathname === "/api/openspec") {
         const cfg = loadConfig(configPath);
         const profile = getActiveProfile(cfg);
-        const explicit = url.searchParams.get("project");
-        const projectDir = explicit || resolveProfileProjectDir(profile, repoRoot);
+        const explicit = expandHomePath(url.searchParams.get("project") || "");
+        const layer = (url.searchParams.get("layer") || "").toLowerCase();
+        const layerDir =
+          layer === "be" && profile.beCwd && fs.existsSync(profile.beCwd)
+            ? profile.beCwd
+            : layer === "fe" && profile.feCwd && fs.existsSync(profile.feCwd)
+              ? profile.feCwd
+              : "";
+        const projectDir = explicit || layerDir || resolveProfileProjectDir(profile, repoRoot);
         const info = listOpenSpecChanges(projectDir);
         return sendJson(res, 200, {
           ...info,
@@ -268,9 +287,18 @@ export function createConsoleServer({
         const cfg = loadConfig(configPath);
         const dir = resolveSafeEvidenceDir(cfg.evidenceRoot, body.runId || null);
         if (!dir) return sendJson(res, 404, { error: "Evidence run folder not found" });
-        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-        const child = spawn(opener, [dir], { detached: true, stdio: "ignore" });
-        child.unref();
+        const opener =
+          process.env.PR_DELIVERY_FOLDER_OPENER ||
+          (process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open");
+        const opened = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          const child = spawn(opener, [dir], { detached: true, stdio: "ignore" });
+          child.once("error", (err) => resolve({ ok: false, error: `Failed to launch '${opener}': ${err.message}` }));
+          child.once("spawn", () => {
+            child.unref();
+            resolve({ ok: true });
+          });
+        });
+        if (!opened.ok) return sendJson(res, 500, { error: opened.error || "Failed to open folder", dir });
         return sendJson(res, 200, { ok: true, dir });
       }
       if (req.method === "DELETE" && pathname === "/api/evidence") {

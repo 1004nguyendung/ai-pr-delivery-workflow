@@ -180,9 +180,10 @@ const OVERLAY_INIT_SCRIPT = (): void => {
     let root = document.getElementById("__ai_verify_root");
     if (root) return root;
 
-    const style = document.createElement("style");
-    style.id = "__ai_verify_style";
-    style.textContent = `
+    if (!document.getElementById("__ai_verify_style")) {
+      const style = document.createElement("style");
+      style.id = "__ai_verify_style";
+      style.textContent = `
       #__ai_verify_root { position:fixed; inset:0; pointer-events:none; z-index:2147483647; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
       #__ai_cursor { position:fixed; top:0; left:0; width:28px; height:28px; transform:translate(-3px,-3px); transition:transform .03s linear; filter:drop-shadow(0 2px 4px rgba(0,0,0,.45)); }
       .__ai_ripple { position:fixed; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:9999px; border:3px solid #E11D48; background:rgba(225,29,72,.25); animation:__ai_ripple_anim .55s ease-out forwards; }
@@ -192,7 +193,8 @@ const OVERLAY_INIT_SCRIPT = (): void => {
       #__ai_subtitle { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); max-width:88vw; background:rgba(15,23,42,.92); color:#F8FAFC; border:1.5px solid rgba(248,250,252,.22); border-radius:10px; padding:10px 18px; font-size:16px; line-height:1.4; font-weight:600; text-align:center; box-shadow:0 10px 28px rgba(0,0,0,.45); display:none; }
       #__ai_subtitle .__ai_sub_badge { display:inline-block; background:#E11D48; color:#FFF; font-size:12px; font-weight:800; padding:2px 8px; border-radius:5px; margin-right:8px; vertical-align:middle; }
     `;
-    document.head.appendChild(style);
+      document.head.appendChild(style);
+    }
 
     root = document.createElement("div");
     root.id = "__ai_verify_root";
@@ -509,12 +511,14 @@ export class VisualVerifyDriver {
       requireApiCalls = false,
       failOn5xx = true,
       failOnFailedAc = true,
+      requireCaptures = true,
       ignoreOrigins = [],
     }: {
       strictOrigin?: boolean;
       requireApiCalls?: boolean;
       failOn5xx?: boolean;
       failOnFailedAc?: boolean;
+      requireCaptures?: boolean;
       ignoreOrigins?: string[];
     } = {}
   ): Promise<VisualVerifyFinalizeResult> {
@@ -526,7 +530,16 @@ export class VisualVerifyDriver {
     }
 
     if (this.envMeta && this.navigatedUrls.length === 0) {
+      const orphanVideo = this.page.video();
       await context.close();
+      if (orphanVideo) {
+        try {
+          const rawWebm = await orphanVideo.path();
+          if (rawWebm && fs.existsSync(rawWebm)) fs.unlinkSync(rawWebm);
+        } catch {
+          // best-effort cleanup
+        }
+      }
       throw new Error("[BLOCKED] No live HTTP/HTTPS navigation detected (mock HTML is forbidden for PR evidence).");
     }
 
@@ -657,6 +670,12 @@ export class VisualVerifyDriver {
     if (failOn5xx && networkAudit && networkAudit.serverErrors.length > 0) {
       const errs = networkAudit.serverErrors.map((c) => `${c.method} ${c.pathname} (${c.status})`).join(", ");
       throw new Error(`[BLOCKED] Backend 5xx server error(s) observed during visual verification: ${errs}`);
+    }
+
+    if (requireCaptures && this.captures.length === 0) {
+      throw new Error(
+        "[BLOCKED] Zero AC screenshots captured via driver.captureAC() (Rule E4). Bind real assertions or pass --allow-zero-ac."
+      );
     }
 
     const failedCaptures = this.captures.filter((c) => !c.passed);

@@ -38,8 +38,8 @@ Users only type **1 keyword + link/key/description**:
 
 **NEVER modify any file during Phase 0.** Run this gate before EVERY `bug`, `task`, `epic`, `pr`, and `qa`:
 1. **Auto-fetch source context (zero manual copy-paste):**
-   - For Backlog ticket URL / issue key → run `node <repo>/bin/pr-delivery.mjs ticket <URL_OR_KEY>` (reads `BACKLOG_API_KEY` from env or `~/.pr-delivery-config.json`).
-   - For GitHub PR URL → run `node <repo>/bin/pr-delivery.mjs intake <PR_URL>` plus `gh pr diff`.
+   - For Backlog ticket URL / issue key → run `pr-delivery ticket <URL_OR_KEY>` (reads `BACKLOG_API_KEY` from env or `~/.pr-delivery-config.json`).
+   - For GitHub PR URL → run `pr-delivery intake <PR_URL>` plus `gh pr diff`.
    - Always respect **R3.1 (PR State Guard)**: check `state` (`OPEN` vs `MERGED`) before triggering Conflict Branch 2.
 2. **Audit against the REAL codebase (FE + BE if applicable):**
    - Locate exact files/lines (`file:line`), existing DTOs/schemas, limits, validation rules, permissions, and current UI behavior.
@@ -59,10 +59,10 @@ Users only type **1 keyword + link/key/description**:
 
 **OpenSpec (`@fission-ai/openspec`) is a required core dependency of this workflow** for every `task`, `epic`, and any `bug` that changes or clarifies expected behavior (`propose → apply → verify → archive`):
 
-1. **Ensure OpenSpec workspace exists (zero-friction auto-bootstrap):** Run `node <repo>/bin/pr-delivery.mjs openspec list --project .`.
-   - **If `openspec/` does NOT exist yet in the target repo:** Automatically run **`node <repo>/bin/pr-delivery.mjs openspec init-local --project .`** (`--tools none` + hides `openspec/` in `<git-common-dir>/info/exclude` so teammates and `.gitignore` are never affected). Never silently skip OpenSpec on `task`/`epic`.
+1. **Ensure OpenSpec workspace exists (zero-friction auto-bootstrap):** Run `pr-delivery openspec list --project .`.
+   - **If `openspec/` does NOT exist yet in the target repo:** Automatically run **`pr-delivery openspec init-local --project .`** (`--tools none` + hides `openspec/` in `<git-common-dir>/info/exclude` so teammates and `.gitignore` are never affected). Never silently skip OpenSpec on `task`/`epic`.
    - Create/update `openspec/changes/<change-id>/` containing `proposal.md`, `design.md` (if architectural), `specs/<capability>/spec.md` (`ADDED`/`MODIFIED`/`REMOVED` requirements with `#### Scenario:` `WHEN`/`THEN`), and `tasks.md`.
-   - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
+   - Run **`pr-delivery openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
 2. **Type-specific Checkpoint 1 deliverables:**
    - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Rule 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
    - **`task`:** Validated `openspec/changes/<change-id>/` (`proposal.md` + `specs/**/spec.md` + `tasks.md` passing `openspec validate --strict`) + real target topology.
@@ -84,7 +84,7 @@ Users only type **1 keyword + link/key/description**:
 
 ## Step 3 — OpenSpec Verify, 4 Adversarial Rules & Real-Environment AC Evidence Gate
 1. Run project checks (`typecheck`, `lint`, `test` — auto-detect from `package.json`, `Makefile`, `pom.xml`, `build.gradle`, `pyproject.toml`).
-2. If an OpenSpec change is active, re-run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** and verify every `tasks.md` item is `[x]` and every `#### Scenario:` in `specs/**/spec.md` is covered.
+2. If an OpenSpec change is active, re-run **`pr-delivery openspec validate <change-id>`** and verify every `tasks.md` item is `[x]` and every `#### Scenario:` in `specs/**/spec.md` is covered.
 3. Execute **4 Adversarial Self-Review Rules** (`rules/adversarial-review-rules.md`, default `Scoped PR Mode` unless `--deep-audit` requested):
    - **Rule 1 (`100x faster`):** Hot-path bottlenecks in diff (N+1, O(n²), redundant API fetch/re-render).
    - **Rule 2 (`Delete half`):** Remove dead code, redundant helpers, or over-engineered wrappers added in diff.
@@ -93,9 +93,9 @@ Users only type **1 keyword + link/key/description**:
 4. Run **1-to-1 AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic:** Sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
    - **FE / Fullstack:** Verify against the **real running environment** (never mock HTML):
-     - Scaffold straight from OpenSpec scenarios when active: `node <repo>/bin/pr-delivery.mjs openspec scaffold <change-id> --out /tmp/verify.mjs`.
-     - Run `node <repo>/bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --auto-log-task <TASK_REF> --out-dir <evidenceRoot>/<runId>`.
-5. Run `node <repo>/bin/pr-delivery.mjs security --staged --auto-log-task <TASK_REF> .`.
+     - Scaffold straight from OpenSpec scenarios when active: `pr-delivery openspec scaffold <change-id> --out /tmp/verify.mjs`.
+     - Run `pr-delivery verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --auto-log-task <TASK_REF> --out-dir <evidenceRoot>/<runId>`.
+5. Run `pr-delivery security --staged --auto-log-task <TASK_REF> .`.
 6. **Exception Handling:**
    - **Branch 3 (Verify/Security Fail):** Halt, log `STATUS=FAIL`, retry fix at most **2 times** within scope, then escalate.
    - **Branch 4 (Missing AC Evidence / FE Screenshot):** **HARD BLOCK** until captured or handed off.
@@ -108,9 +108,9 @@ Users only type **1 keyword + link/key/description**:
 2. Commit with approved Conventional Commit message and push.
 3. Create/update PR with the **AC Verification & Evidence Table** (E3). When visual evidence was recorded locally, run `pr-delivery upload <evidence-dir> --ticket <BACKLOG_KEY> --pr <PR_URL> [--github-auth ~/.pr-delivery-github.auth.json] [--update-pr-body] --cleanup` to automatically upload attachments to Backlog + inline media/evidence table to the GitHub PR and clean up local artifacts.
 4. Post replies to every handled GitHub review thread via `pr-delivery reply --thread-id <PRRT_...> --body "<reply>" [--resolve]` (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof).
-5. **OpenSpec Archive:** Once verified/merged, run `node <repo>/bin/pr-delivery.mjs openspec archive <change-id> --project .` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
+5. **OpenSpec Archive:** Once verified/merged, run `pr-delivery openspec archive <change-id> --project .` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
 
 ---
 
 ## Step 5 — Automated Usage Logging
-Run `node <repo>/bin/pr-delivery.mjs log --task ... --type ... --status ...` to append a structured run record to `~/.pr-delivery-usage-log.md`.
+Run `pr-delivery log --task ... --type ... --status ...` to append a structured run record to `~/.pr-delivery-usage-log.md`.

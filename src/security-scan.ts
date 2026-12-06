@@ -23,7 +23,7 @@ export interface SecurityScanResult {
 
 const GIT_MAX_BUFFER = 20 * 1024 * 1024;
 const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", "evidence", ".next", ".venv"]);
-const FORBIDDEN_FILE_RE = /(^|\/)\.env($|\.)|\.(pem|key|p12|pfx)$|auth\.json$/i;
+const FORBIDDEN_FILE_RE = /(^|\/)\.env($|\.)|\.(pem|key|p12|pfx)$|\.auth\.json$/i;
 
 const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "GitHub Token", re: /\b(?:ghp|gho)_[A-Za-z0-9]{20,}\b/ },
@@ -190,7 +190,7 @@ export function scanStagedDiff(repoDir: string): SecurityScanResult {
   const forbiddenFiles: string[] = [];
   const selfRepo = isSelfWorkflowRepo(gitRoot || root);
 
-  const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only", "--", "."], {
+  const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "--", "."], {
     encoding: "utf-8",
     maxBuffer: GIT_MAX_BUFFER,
   })
@@ -205,7 +205,7 @@ export function scanStagedDiff(repoDir: string): SecurityScanResult {
 
   const diffArgs = ["-C", root, "diff", "--cached", "-U0", "--", "."];
   if (selfRepo) {
-    diffArgs.push(":(exclude)src/security-scan.ts", ":(exclude)tests/all.test.ts");
+    diffArgs.push(":(top,exclude)src/security-scan.ts", ":(top,exclude)tests/all.test.ts");
   }
   const diff = execFileSync("git", diffArgs, {
     encoding: "utf-8",

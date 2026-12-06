@@ -180,10 +180,14 @@ async function persistConfig(msg = "Saved realtime config!") {
 }
 
 $("header-profile-select").addEventListener("change", async (e) => {
-  state.config.activeProfileId = e.target.value;
-  await persistConfig(`Switched profile -> ${getActiveProfile().name}`);
-  pingHealth();
-  loadOpenSpec();
+  try {
+    state.config.activeProfileId = e.target.value;
+    await persistConfig(`Switched profile -> ${getActiveProfile().name}`);
+    pingHealth();
+    loadOpenSpec();
+  } catch (err) {
+    showToast(err.message, true);
+  }
 });
 
 $("btn-save-config").addEventListener("click", async () => {
@@ -220,29 +224,37 @@ $("btn-clear-webhook").addEventListener("click", async () => {
 });
 
 $("btn-new-profile").addEventListener("click", async () => {
-  const existingIds = new Set(state.config.profiles.map((p) => p.id));
-  let idx = state.config.profiles.length + 1;
-  let id = `project-${idx}`;
-  while (existingIds.has(id)) {
-    idx += 1;
-    id = `project-${idx}`;
+  try {
+    const existingIds = new Set(state.config.profiles.map((p) => p.id));
+    let idx = state.config.profiles.length + 1;
+    let id = `project-${idx}`;
+    while (existingIds.has(id)) {
+      idx += 1;
+      id = `project-${idx}`;
+    }
+    state.config.profiles.push({
+      id, name: `Project ${idx}`, repo: "", envMode: "fe-local-be-dev",
+      feUrl: "", beUrl: "", feHealthUrl: "", beHealthUrl: "",
+      feCmd: "", feCwd: "", beCmd: "", beCwd: "", verifyScript: "", storageState: "",
+      ignoreOrigins: "", testCmd: "",
+    });
+    state.config.activeProfileId = id;
+    await persistConfig("Created new profile!");
+  } catch (err) {
+    showToast(err.message, true);
   }
-  state.config.profiles.push({
-    id, name: `Project ${idx}`, repo: "", envMode: "fe-local-be-dev",
-    feUrl: "", beUrl: "", feHealthUrl: "", beHealthUrl: "",
-    feCmd: "", feCwd: "", beCmd: "", beCwd: "", verifyScript: "", storageState: "",
-    ignoreOrigins: "", testCmd: "",
-  });
-  state.config.activeProfileId = id;
-  await persistConfig("Created new profile!");
 });
 
 $("btn-delete-profile").addEventListener("click", async () => {
   if (state.config.profiles.length <= 1) return showToast("At least one profile must remain.", true);
-  const active = getActiveProfile();
-  state.config.profiles = state.config.profiles.filter((p) => p.id !== active.id);
-  state.config.activeProfileId = state.config.profiles[0].id;
-  await persistConfig(`Deleted profile '${active.name}'`);
+  try {
+    const active = getActiveProfile();
+    state.config.profiles = state.config.profiles.filter((p) => p.id !== active.id);
+    state.config.activeProfileId = state.config.profiles[0].id;
+    await persistConfig(`Deleted profile '${active.name}'`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
 });
 
 function renderOpenSpecSummary() {
@@ -265,12 +277,16 @@ function renderOpenSpecSummary() {
   box.textContent = `${scopeTag} · Active: ${chosen.id} — Tasks ${chosen.tasks.done}/${chosen.tasks.total} (${chosen.tasks.pct}%) · ${chosen.scenariosCount} Scenarios`;
 }
 
+function selectedRepoLayer() {
+  return $("run-repo-layer")?.value || "fe";
+}
+
 // OpenSpec Workspace Loader
 async function loadOpenSpec() {
   const box = $("openspec-summary");
   const sel = $("openspec-change-select");
   try {
-    const data = await api("/api/openspec");
+    const data = await api(`/api/openspec?layer=${encodeURIComponent(selectedRepoLayer())}`);
     state.openspec = data;
     sel.innerHTML = "";
     if (!data.initialized) {
@@ -297,10 +313,11 @@ async function loadOpenSpec() {
   }
 }
 
+$("run-repo-layer").addEventListener("change", loadOpenSpec);
 $("openspec-change-select").addEventListener("change", renderOpenSpecSummary);
 $("btn-refresh-openspec").addEventListener("click", loadOpenSpec);
 $("btn-run-openspec").addEventListener("click", () => {
-  triggerAction("openspec-validate", { changeId: $("openspec-change-select").value });
+  triggerAction("openspec-validate", { changeId: $("openspec-change-select").value, repoLayer: selectedRepoLayer() });
 });
 $("btn-scaffold-openspec").addEventListener("click", () => {
   const changeId = $("openspec-change-select").value;
@@ -308,10 +325,10 @@ $("btn-scaffold-openspec").addEventListener("click", () => {
     showToast("Select a specific OpenSpec change from the dropdown before scaffolding.", true);
     return;
   }
-  triggerAction("openspec-scaffold", { changeId });
+  triggerAction("openspec-scaffold", { changeId, repoLayer: selectedRepoLayer() });
 });
 $("btn-init-openspec").addEventListener("click", () => {
-  triggerAction("openspec-init-local", {});
+  triggerAction("openspec-init-local", { repoLayer: selectedRepoLayer() });
 });
 $("btn-archive-openspec").addEventListener("click", () => {
   const changeId = $("openspec-change-select").value;
@@ -325,7 +342,7 @@ $("btn-archive-openspec").addEventListener("click", () => {
   if (!window.confirm(`Archive OpenSpec change '${changeId}' in ${state.openspec?.projectDir || "current workspace"}?${selfWarn}`)) {
     return;
   }
-  triggerAction("openspec-archive", { changeId });
+  triggerAction("openspec-archive", { changeId, repoLayer: selectedRepoLayer() });
 });
 
 // Health Check
@@ -458,8 +475,17 @@ function attachToJob(jobId) {
     if (currentJob.action === "openspec-init-local" || currentJob.action === "openspec-archive") {
       loadOpenSpec();
     }
+    if ((currentJob.action === "auth-save" || currentJob.action === "openspec-scaffold") && currentJob.status === "passed") {
+      await loadConfig();
+      showToast(
+        currentJob.action === "auth-save"
+          ? "Saved auth session & synced path into settings!"
+          : "Scaffolded verify script & bound to profile settings!"
+      );
+    }
     if (currentJob.action === "evidence-upload" && currentJob.status === "passed") {
       showToast("Evidence uploaded successfully!");
+      loadEvidence();
     }
   });
 
@@ -491,12 +517,33 @@ async function triggerAction(action, params = {}) {
 
 $("btn-run-ticket").addEventListener("click", () => triggerAction("ticket-fetch", { ticket: $("run-ticket").value.trim() }));
 $("btn-run-intake").addEventListener("click", () => triggerAction("pr-intake", { repo: $("run-repo").value.trim(), prNumber: $("run-pr").value.trim(), strict: $("run-strict").checked }));
-$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked, requireApiCalls: $("run-require-api").checked, allowFailedAc: $("run-allow-failed-ac").checked }));
+$("btn-run-verify").addEventListener("click", () =>
+  triggerAction("visual-verify-run", {
+    headed: $("run-headed").checked,
+    requireApiCalls: $("run-require-api").checked,
+    allow5xx: $("run-allow-5xx").checked,
+    allowFailedAc: $("run-allow-failed-ac").checked,
+    autoLogTask: $("run-auto-log-task").value.trim(),
+  })
+);
 $("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
 $("btn-auth-save").addEventListener("click", () => triggerAction("auth-save", {}));
-$("btn-run-sec").addEventListener("click", () => triggerAction("security-scan", { staged: false }));
-$("btn-run-sec-staged").addEventListener("click", () => triggerAction("security-scan", { staged: true }));
-$("btn-run-tests").addEventListener("click", () => triggerAction("run-tests", {}));
+$("btn-auth-save-github").addEventListener("click", () => triggerAction("auth-save", { target: "github" }));
+$("btn-run-sec").addEventListener("click", () =>
+  triggerAction("security-scan", {
+    staged: false,
+    repoLayer: selectedRepoLayer(),
+    autoLogTask: $("run-auto-log-task").value.trim(),
+  })
+);
+$("btn-run-sec-staged").addEventListener("click", () =>
+  triggerAction("security-scan", {
+    staged: true,
+    repoLayer: selectedRepoLayer(),
+    autoLogTask: $("run-auto-log-task").value.trim(),
+  })
+);
+$("btn-run-tests").addEventListener("click", () => triggerAction("run-tests", { repoLayer: selectedRepoLayer() }));
 $("btn-stop-job").addEventListener("click", async () => {
   if (!state.activeJobId) return;
   try { await api(`/api/jobs/${state.activeJobId}/stop`, { method: "POST" }); showToast("Stop signal sent."); }
@@ -525,7 +572,7 @@ function buildCapturesList(run) {
   if (run.meta?.captures?.length) return run.meta.captures;
   // Graceful fallback for older runs without evidence-meta.json
   return run.screenshots.map((f) => ({
-    acId: f.replace(/\.(png|jpg)$/i, ""),
+    acId: f.replace(/\.(png|jpe?g|webp|gif)$/i, ""),
     caption: `Verified screenshot artifact (${f})`,
     passed: true,
     relativePath: f,
@@ -751,21 +798,29 @@ $("btn-delete-evidence").addEventListener("click", async () => {
     showToast(err.message, true);
   }
 });
-$("btn-upload-evidence").addEventListener("click", async () => {
-  const runId = $("evidence-run-select").value;
-  if (!runId) return showToast("No evidence run selected.", true);
-  const ticket = $("upload-ticket").value.trim() || $("run-ticket").value.trim();
-  const explicitPr = $("upload-pr").value.trim();
+$("btn-upload-fill-runner").addEventListener("click", () => {
+  const runnerTicket = $("run-ticket").value.trim();
   const runRepo = $("run-repo").value.trim();
   const runPrNum = $("run-pr").value.trim();
-  const fallbackPr = /^https?:\/\/.+\/pull\/\d+/i.test(runRepo)
+  const runnerPr = /^https?:\/\/.+\/pull\/\d+/i.test(runRepo)
     ? runRepo
     : runRepo && runPrNum
       ? `${runRepo}#${runPrNum}`
       : "";
-  const pr = explicitPr || fallbackPr;
+  if (!runnerTicket && !runnerPr) {
+    return showToast("No ticket or PR filled in Live Runner tab yet.", true);
+  }
+  if (runnerTicket) $("upload-ticket").value = runnerTicket;
+  if (runnerPr) $("upload-pr").value = runnerPr;
+  showToast("Copied Ticket / PR from Live Runner — review before uploading.");
+});
+$("btn-upload-evidence").addEventListener("click", async () => {
+  const runId = $("evidence-run-select").value;
+  if (!runId) return showToast("No evidence run selected.", true);
+  const ticket = $("upload-ticket").value.trim();
+  const pr = $("upload-pr").value.trim();
   if (!ticket && !pr) {
-    return showToast("Enter a Backlog ticket key/URL and/or GitHub PR URL before uploading.", true);
+    return showToast("Enter a Backlog ticket key/URL and/or GitHub PR URL (or click 'Fill from Runner') before uploading.", true);
   }
   selectTab($("tab-runner"));
   await triggerAction("evidence-upload", {

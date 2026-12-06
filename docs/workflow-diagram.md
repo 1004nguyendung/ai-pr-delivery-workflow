@@ -46,7 +46,7 @@ flowchart TD
 
     S4["Step 4 [AI]: Commit, Push, Update PR Evidence,<br/>Post Thread Replies & OpenSpec Archive"] --> S5
 
-    S5["Step 5 [CLI]: Append Structured Usage Log<br/>(node bin/pr-delivery.mjs log)"] --> Done([Done])
+    S5["Step 5 [CLI]: Append Structured Usage Log<br/>(pr-delivery log)"] --> Done([Done])
 ```
 
 ## AI vs Human Responsibility Split

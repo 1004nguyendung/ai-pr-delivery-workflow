@@ -8,7 +8,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import type { Page } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 
 import { defaultEvidenceRoot, expandHomePath, getActiveProfile, loadConfig } from "./console/config-store.js";
 import { startConsoleServer } from "./console/server.js";
@@ -59,6 +59,7 @@ const CLI_OPTIONS = {
   "require-api-calls": { type: "boolean", default: false },
   "allow-5xx": { type: "boolean", default: false },
   "allow-failed-ac": { type: "boolean", default: false },
+  "allow-zero-ac": { type: "boolean", default: false },
   "skip-specs": { type: "boolean", default: false },
   resolve: { type: "boolean", default: false },
   "update-pr-body": { type: "boolean", default: false },
@@ -68,6 +69,7 @@ const CLI_OPTIONS = {
   ticket: { type: "string" },
   pr: { type: "string" },
   "github-auth": { type: "string" },
+  "max-file-mb": { type: "string" },
   url: { type: "string" },
   "fe-url": { type: "string" },
   "be-url": { type: "string" },
@@ -111,6 +113,7 @@ type CliFlags = {
   "require-api-calls"?: boolean;
   "allow-5xx"?: boolean;
   "allow-failed-ac"?: boolean;
+  "allow-zero-ac"?: boolean;
   "skip-specs"?: boolean;
   resolve?: boolean;
   "update-pr-body"?: boolean;
@@ -120,6 +123,7 @@ type CliFlags = {
   ticket?: string;
   pr?: string;
   "github-auth"?: string;
+  "max-file-mb"?: string;
   url?: string;
   "fe-url"?: string;
   "be-url"?: string;
@@ -169,9 +173,9 @@ Usage:
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
     [--storage-state <site.auth.json>] [--ignore-origin <csv-origins>] \\
-    [--require-api-calls] [--allow-5xx] [--allow-failed-ac] [--auto-log-task <ref>] [--out-dir <dir>] [--headed]
+    [--require-api-calls] [--allow-5xx] [--allow-failed-ac] [--allow-zero-ac] [--auto-log-task <ref>] [--out-dir <dir>] [--headed]
   pr-delivery upload <evidence-dir> [--ticket <BACKLOG_URL | KEY>] [--pr <PR_URL | owner/repo#num>] \\
-    [--github-auth <github.auth.json>] [--update-pr-body] [--cleanup] [--headed] [--json]
+    [--github-auth <github.auth.json>] [--max-file-mb <n>] [--update-pr-body] [--cleanup] [--headed] [--json]
   pr-delivery openspec <list|validate|scaffold|init-local|archive> [changeId] [--project <dir>] [--out <verify.mjs>] [--skip-specs] [--json]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
@@ -197,7 +201,7 @@ async function emitFailureAutoLog(flags: CliFlags, mode: string, note: string): 
         status: "FAIL",
         note,
       },
-      flags["log-file"] || defaultUsageLogPath()
+      flags["log-file"] ? expandHomePath(flags["log-file"]) : defaultUsageLogPath()
     );
   } catch (err) {
     console.error(`[WARN] Failed to auto-log failure: ${err instanceof Error ? err.message : String(err)}`);
@@ -209,9 +213,8 @@ async function cmdTicket(positional: string[], flags: CliFlags): Promise<void> {
   const target = parseBacklogTarget(positional[0], flags.space || cfg.integrations?.backlogSpaceHost);
   const apiKey = resolveBacklogApiKey(cfg);
 
-  const commentText = flags["comment-file"]
-    ? fs.readFileSync(flags["comment-file"], "utf-8")
-    : flags.comment;
+  const commentFile = flags["comment-file"] ? expandHomePath(flags["comment-file"]) : "";
+  const commentText = commentFile ? fs.readFileSync(commentFile, "utf-8") : flags.comment;
   if (commentText !== undefined) {
     if (!flags.json) {
       console.log(`[PHASE] Posting comment to ${target.issueKey} on ${target.spaceHost}`);
@@ -229,11 +232,12 @@ async function cmdTicket(positional: string[], flags: CliFlags): Promise<void> {
     console.log(`[PHASE] Fetching ticket ${target.issueKey} from ${target.spaceHost}`);
   }
   const ticket = await fetchBacklogTicket(target, apiKey);
-  if (flags["attachments-dir"] && ticket.attachments?.length) {
+  const attachmentsDir = flags["attachments-dir"] ? expandHomePath(flags["attachments-dir"]) : "";
+  if (attachmentsDir && ticket.attachments?.length) {
     if (!flags.json) {
-      console.log(`[PHASE] Downloading ${ticket.attachments.length} attachment(s) -> ${flags["attachments-dir"]}`);
+      console.log(`[PHASE] Downloading ${ticket.attachments.length} attachment(s) -> ${attachmentsDir}`);
     }
-    ticket.attachments = await downloadBacklogAttachments(target, apiKey, ticket.attachments, flags["attachments-dir"]);
+    ticket.attachments = await downloadBacklogAttachments(target, apiKey, ticket.attachments, attachmentsDir);
   }
   if (flags.json) {
     console.log(JSON.stringify(ticket, null, 2));
@@ -277,7 +281,7 @@ async function cmdReply(flags: CliFlags): Promise<void> {
 }
 
 async function cmdSecurity(positional: string[], flags: CliFlags): Promise<void> {
-  const target = positional[0] || ".";
+  const target = positional[0] ? expandHomePath(positional[0]) : ".";
   if (!fs.existsSync(target)) {
     throw new Error(`Security scan target does not exist: ${target}`);
   }
@@ -306,7 +310,7 @@ async function cmdSecurity(positional: string[], flags: CliFlags): Promise<void>
 }
 
 async function cmdLog(flags: CliFlags): Promise<void> {
-  const logFile = flags["log-file"] || defaultUsageLogPath();
+  const logFile = flags["log-file"] ? expandHomePath(flags["log-file"]) : defaultUsageLogPath();
   if (flags.summary) {
     if (!fs.existsSync(logFile)) throw new Error(`Usage log not found: ${logFile}`);
     const { summary } = parseUsageLog(fs.readFileSync(logFile, "utf-8"));
@@ -339,7 +343,7 @@ async function cmdLog(flags: CliFlags): Promise<void> {
 async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void> {
   const sub = positional[0] || "list";
   const changeId = positional[1] || null;
-  const projectDir = flags.project || process.cwd();
+  const projectDir = flags.project ? expandHomePath(flags.project) : process.cwd();
 
   if (sub === "list") {
     const info = listOpenSpecChanges(projectDir);
@@ -381,7 +385,7 @@ async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void>
     if (!changeId || !flags.out) {
       throw new Error("Usage: pr-delivery openspec scaffold <changeId> --out <verify.mjs> [--project <dir>]");
     }
-    const res = scaffoldFromOpenSpecChange(projectDir, changeId, flags.out);
+    const res = scaffoldFromOpenSpecChange(projectDir, changeId, expandHomePath(flags.out));
     console.log(`[OK] Scaffolded ${res.scenariosCount} scenario(s) from OpenSpec change '${res.changeId}' -> ${res.outPath}`);
     return;
   }
@@ -429,8 +433,8 @@ async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void>
 }
 
 async function cmdScaffold(positional: string[], flags: CliFlags): Promise<void> {
-  const specPath = positional[0];
-  const outPath = flags.out;
+  const specPath = positional[0] ? expandHomePath(positional[0]) : "";
+  const outPath = flags.out ? expandHomePath(flags.out) : "";
   if (!specPath || !outPath) throw new Error("Usage: pr-delivery scaffold <spec.md> --out <verify.mjs>");
   const scenarios = parseOpenSpec(fs.readFileSync(specPath, "utf-8"));
   const code = renderVisualVerifyScript(scenarios, {
@@ -475,20 +479,30 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
     } else {
       console.log("[PHASE] Complete login in the browser window, then close the browser window to finish saving.");
       let saving = false;
-      const snapshot = async (): Promise<void> => {
+      let savedAnyState = false;
+      const snapshot = async (requireNonEmpty: boolean): Promise<void> => {
         if (saving || page.isClosed()) return;
         saving = true;
         try {
-          await saveState();
+          const state = await context.storageState();
+          const hasAuthData = (state.cookies?.length || 0) > 0 || (state.origins?.length || 0) > 0;
+          if (!requireNonEmpty || hasAuthData) {
+            fs.writeFileSync(absOut, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
+            try {
+              fs.chmodSync(absOut, 0o600);
+            } catch {
+              // best-effort on Windows
+            }
+            if (hasAuthData) savedAnyState = true;
+          }
         } catch {
           // page may be navigating or closing
         } finally {
           saving = false;
         }
       };
-      await snapshot();
-      page.on("load", () => void snapshot());
-      const interval = setInterval(() => void snapshot(), 2000);
+      page.on("load", () => void snapshot(true));
+      const interval = setInterval(() => void snapshot(true), 750);
       try {
         await new Promise<void>((resolve) => {
           page.once("close", () => resolve());
@@ -496,6 +510,13 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
         });
       } finally {
         clearInterval(interval);
+      }
+      if (!savedAnyState && !fs.existsSync(absOut)) {
+        throw new Error("[AUTH] Browser closed before any cookies or storage state were captured; login was not saved.");
+      }
+      if (!savedAnyState) {
+        console.log(`[WARN] No new cookies/localStorage detected before closing; kept existing file at ${absOut}`);
+        return;
       }
     }
     console.log(`[PASS] Saved authenticated session -> ${absOut} (mode 0600, gitignored)`);
@@ -516,7 +537,7 @@ function parseCsvOrigins(raw: string | undefined): string[] {
 }
 
 async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
-  const scriptPath = positional[0];
+  const scriptPath = positional[0] ? expandHomePath(positional[0]) : "";
   if (!scriptPath) throw new Error("Usage: pr-delivery verify <script.mjs> --env-mode <mode> ...");
   const absScript = path.resolve(scriptPath);
   if (!fs.existsSync(absScript)) throw new Error(`Verify script not found: ${absScript}`);
@@ -531,9 +552,9 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     feHealthUrl: flags["fe-health-url"],
     beHealthUrl: flags["be-health-url"],
     feCmd: flags["fe-cmd"],
-    feCwd: flags["fe-cwd"],
+    feCwd: flags["fe-cwd"] ? expandHomePath(flags["fe-cwd"]) : undefined,
     beCmd: flags["be-cmd"],
-    beCwd: flags["be-cwd"],
+    beCwd: flags["be-cwd"] ? expandHomePath(flags["be-cwd"]) : undefined,
   });
 
   let evidenceRoot = defaultEvidenceRoot();
@@ -611,6 +632,7 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
         requireApiCalls: Boolean(flags["require-api-calls"]),
         failOn5xx: !flags["allow-5xx"],
         failOnFailedAc: !flags["allow-failed-ac"],
+        requireCaptures: !flags["allow-zero-ac"],
         ignoreOrigins,
       });
       console.log("[PASS] Real-environment visual verification completed!");
@@ -647,6 +669,16 @@ async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
     throw new Error("Specify at least one upload destination: --ticket <BACKLOG_URL|KEY> and/or --pr <PR_URL|owner/repo#num>.");
   }
 
+  const maxFileBytes = flags["max-file-mb"]
+    ? (() => {
+        const mb = Number(flags["max-file-mb"]);
+        if (!Number.isFinite(mb) || mb <= 0) {
+          throw new Error(`Invalid --max-file-mb '${flags["max-file-mb"]}'. Expected a positive number.`);
+        }
+        return Math.round(mb * 1024 * 1024);
+      })()
+    : undefined;
+
   const cfg = loadConfig();
   const evidence = collectEvidenceArtifacts(runDir);
   const prTarget = prRef ? parsePrTarget(prRef) : null;
@@ -654,126 +686,159 @@ async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
     ? `https://${prTarget.hostname || "github.com"}/${prTarget.owner}/${prTarget.name}/pull/${prTarget.prNumber}`
     : "";
 
-  let backlogResult: BacklogEvidenceUploadResult | null = null;
-  if (ticketRef) {
-    const target = parseBacklogTarget(ticketRef, flags.space || cfg.integrations?.backlogSpaceHost);
-    const apiKey = resolveBacklogApiKey(cfg);
-    if (!flags.json) {
-      console.log(`[PHASE] Uploading evidence attachments to Backlog ticket ${target.issueKey}`);
-    }
-    backlogResult = await uploadEvidenceToBacklog({
-      runDir: evidence.runDir,
-      target,
-      apiKey,
-      prUrl,
-    });
-    if (!flags.json) {
-      console.log(
-        `[OK] Backlog uploaded ${backlogResult.uploaded.length} file(s) -> ${backlogResult.commentUrl}`
-      );
-      for (const s of backlogResult.skipped) {
-        console.log(`[WARN] Backlog skipped ${s.file}: ${s.reason}`);
-      }
-    }
-  }
-
-  let githubResult: {
-    prUrl: string;
-    mode: "comment" | "pr-body";
-    uploadedCount: number;
-    uploadedUrls: Record<string, string>;
-    skipped: Array<{ file: string; reason: string }>;
-    output: string;
-  } | null = null;
-
-  if (prTarget) {
-    const explicitAuth = expandHomePath(flags["github-auth"]);
-    const configuredAuth = expandHomePath(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState);
-    if (!explicitAuth && configuredAuth && !fs.existsSync(configuredAuth) && !flags.json) {
-      console.log(
-        `[WARN] Configured GitHub auth state not found at '${configuredAuth}'; skipping inline PR media upload.`
-      );
-    }
-    const authPath = explicitAuth || (configuredAuth && fs.existsSync(configuredAuth) ? configuredAuth : "");
-
-    let uploadedUrls: Record<string, string> = {};
-    let skipped: Array<{ file: string; reason: string }> = [];
-
-    if (authPath) {
-      const filesToUpload = [...evidence.screenshots, ...(evidence.videoFile ? [evidence.videoFile] : [])];
-      if (!flags.json) {
-        console.log(`[PHASE] Uploading ${filesToUpload.length} inline asset(s) to GitHub PR ${prUrl}`);
-      }
-      const assetRes = await uploadFilesToGitHubPrViaPlaywright({
-        prUrl,
-        runDir: evidence.runDir,
-        files: filesToUpload,
-        storageStatePath: authPath,
-        headed: Boolean(flags.headed),
+  let activeBrowser: Browser | null = null;
+  let signalCleaning = false;
+  const handleSignal = (sig: NodeJS.Signals): void => {
+    if (signalCleaning) return;
+    signalCleaning = true;
+    console.error(`[STOP] Received ${sig}; closing Playwright upload browser...`);
+    Promise.resolve()
+      .then(async () => {
+        if (activeBrowser) {
+          try {
+            await activeBrowser.close();
+          } catch {
+            // best-effort close
+          }
+        }
+      })
+      .finally(() => {
+        process.exit(sig === "SIGINT" ? 130 : 143);
       });
-      uploadedUrls = assetRes.uploadedUrls;
-      skipped = assetRes.skipped;
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
+
+  try {
+    let backlogResult: BacklogEvidenceUploadResult | null = null;
+    if (ticketRef) {
+      const target = parseBacklogTarget(ticketRef, flags.space || cfg.integrations?.backlogSpaceHost);
+      const apiKey = resolveBacklogApiKey(cfg);
       if (!flags.json) {
-        console.log(`[OK] GitHub uploaded ${Object.keys(uploadedUrls).length} inline asset(s)`);
-        for (const s of skipped) {
-          console.log(`[WARN] GitHub skipped ${s.file}: ${s.reason}`);
+        console.log(`[PHASE] Uploading evidence attachments to Backlog ticket ${target.issueKey}`);
+      }
+      backlogResult = await uploadEvidenceToBacklog({
+        runDir: evidence.runDir,
+        target,
+        apiKey,
+        prUrl,
+        ...(maxFileBytes ? { maxFileBytes } : {}),
+      });
+      if (!flags.json) {
+        console.log(
+          `[OK] Backlog uploaded ${backlogResult.uploaded.length} file(s) -> ${backlogResult.commentUrl}`
+        );
+        for (const s of backlogResult.skipped) {
+          console.log(`[WARN] Backlog skipped ${s.file}: ${s.reason}`);
         }
       }
     }
 
-    const prMarkdown = renderUploadedEvidenceMarkdown({
-      evidence,
-      uploadedUrls,
-      backlogCommentUrl: backlogResult?.commentUrl || "",
-      target: "github",
-    });
+    let githubResult: {
+      prUrl: string;
+      mode: "comment" | "pr-body";
+      uploadedCount: number;
+      uploadedUrls: Record<string, string>;
+      skipped: Array<{ file: string; reason: string }>;
+      output: string;
+    } | null = null;
 
-    if (!flags.cleanup) {
-      fs.writeFileSync(path.join(evidence.runDir, "evidence-table.md"), prMarkdown, "utf-8");
+    if (prTarget) {
+      const explicitAuth = expandHomePath(flags["github-auth"]);
+      const configuredAuth = expandHomePath(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState);
+      if (!explicitAuth && configuredAuth && !fs.existsSync(configuredAuth) && !flags.json) {
+        console.log(
+          `[WARN] Configured GitHub auth state not found at '${configuredAuth}'; skipping inline PR media upload.`
+        );
+      }
+      const authPath = explicitAuth || (configuredAuth && fs.existsSync(configuredAuth) ? configuredAuth : "");
+
+      let uploadedUrls: Record<string, string> = {};
+      let skipped: Array<{ file: string; reason: string }> = [];
+
+      if (authPath) {
+        const filesToUpload = [...evidence.screenshots, ...(evidence.videoFile ? [evidence.videoFile] : [])];
+        if (!flags.json) {
+          console.log(`[PHASE] Uploading ${filesToUpload.length} inline asset(s) to GitHub PR ${prUrl}`);
+        }
+        const assetRes = await uploadFilesToGitHubPrViaPlaywright({
+          prUrl,
+          runDir: evidence.runDir,
+          files: filesToUpload,
+          storageStatePath: authPath,
+          headed: Boolean(flags.headed),
+          ...(maxFileBytes ? { maxFileBytes } : {}),
+          onBrowserLaunch: (b) => {
+            activeBrowser = b;
+          },
+        });
+        uploadedUrls = assetRes.uploadedUrls;
+        skipped = assetRes.skipped;
+        if (!flags.json) {
+          console.log(`[OK] GitHub uploaded ${Object.keys(uploadedUrls).length} inline asset(s)`);
+          for (const s of skipped) {
+            console.log(`[WARN] GitHub skipped ${s.file}: ${s.reason}`);
+          }
+        }
+      }
+
+      const prMarkdown = renderUploadedEvidenceMarkdown({
+        evidence,
+        uploadedUrls,
+        backlogCommentUrl: backlogResult?.commentUrl || "",
+        target: "github",
+      });
+
+      if (!flags.cleanup && (Object.keys(uploadedUrls).length > 0 || Boolean(backlogResult?.commentUrl))) {
+        fs.writeFileSync(path.join(evidence.runDir, "evidence-table.md"), prMarkdown, "utf-8");
+      }
+
+      if (!flags.json) {
+        console.log(
+          `[PHASE] Posting evidence table to GitHub PR ${prTarget.owner}/${prTarget.name}#${prTarget.prNumber} (${flags["update-pr-body"] ? "pr-body" : "comment"})`
+        );
+      }
+      const posted = postEvidenceToGitHubPr({
+        prTarget,
+        markdown: prMarkdown,
+        updatePrBody: Boolean(flags["update-pr-body"]),
+      });
+      githubResult = {
+        prUrl,
+        mode: posted.mode,
+        uploadedCount: Object.keys(uploadedUrls).length,
+        uploadedUrls,
+        skipped,
+        output: posted.output,
+      };
     }
 
-    if (!flags.json) {
-      console.log(
-        `[PHASE] Posting evidence table to GitHub PR ${prTarget.owner}/${prTarget.name}#${prTarget.prNumber} (${flags["update-pr-body"] ? "pr-body" : "comment"})`
-      );
+    let cleanedUp = false;
+    if (flags.cleanup) {
+      if (!flags.json) {
+        console.log(`[PHASE] Cleaning up local evidence folder ${evidence.runDir}`);
+      }
+      cleanupEvidenceDir(evidence.runDir, cfg.evidenceRoot);
+      cleanedUp = true;
     }
-    const posted = postEvidenceToGitHubPr({
-      prTarget,
-      markdown: prMarkdown,
-      updatePrBody: Boolean(flags["update-pr-body"]),
-    });
-    githubResult = {
-      prUrl,
-      mode: posted.mode,
-      uploadedCount: Object.keys(uploadedUrls).length,
-      uploadedUrls,
-      skipped,
-      output: posted.output,
+
+    const summary = {
+      runDir: evidence.runDir,
+      backlog: backlogResult,
+      github: githubResult,
+      cleanedUp,
     };
-  }
 
-  let cleanedUp = false;
-  if (flags.cleanup) {
-    if (!flags.json) {
-      console.log(`[PHASE] Cleaning up local evidence folder ${evidence.runDir}`);
+    if (flags.json) {
+      console.log(JSON.stringify(summary, null, 2));
+    } else {
+      console.log(`[PASS] Evidence upload completed${cleanedUp ? " and local folder cleaned up" : ""}!`);
+      if (backlogResult) console.log("  Backlog:", backlogResult.commentUrl);
+      if (githubResult) console.log("  GitHub PR:", githubResult.output || githubResult.prUrl);
     }
-    cleanupEvidenceDir(evidence.runDir, cfg.evidenceRoot);
-    cleanedUp = true;
-  }
-
-  const summary = {
-    runDir: evidence.runDir,
-    backlog: backlogResult,
-    github: githubResult,
-    cleanedUp,
-  };
-
-  if (flags.json) {
-    console.log(JSON.stringify(summary, null, 2));
-  } else {
-    console.log(`[PASS] Evidence upload completed${cleanedUp ? " and local folder cleaned up" : ""}!`);
-    if (backlogResult) console.log("  Backlog:", backlogResult.commentUrl);
-    if (githubResult) console.log("  GitHub PR:", githubResult.output || githubResult.prUrl);
+  } finally {
+    process.off("SIGINT", handleSignal);
+    process.off("SIGTERM", handleSignal);
   }
 }
 

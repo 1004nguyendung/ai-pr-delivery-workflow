@@ -22,6 +22,18 @@ query($owner: String!, $name: String!, $number: Int!, $filesCursor: String, $thr
       mergeable
       reviewDecision
       body
+      comments(last: 20) {
+        nodes {
+          body
+        }
+      }
+      reviews(last: 20) {
+        nodes {
+          state
+          body
+          author { login }
+        }
+      }
       files(first: 100, after: $filesCursor) {
         pageInfo { hasNextPage endCursor }
         nodes { path }
@@ -152,6 +164,11 @@ export interface GraphqlPageInfo {
   endCursor?: string | null;
 }
 
+export interface ChangeRequestReview {
+  author: string;
+  excerpt: string;
+}
+
 export interface GraphqlPrPayload {
   number?: number;
   title?: string;
@@ -161,6 +178,8 @@ export interface GraphqlPrPayload {
   mergeable?: string;
   reviewDecision?: string | null;
   body?: string | null;
+  comments?: { nodes?: Array<{ body?: string | null }> };
+  reviews?: { nodes?: Array<{ state?: string | null; body?: string | null; author?: { login?: string | null } | null }> };
   files?: { pageInfo?: GraphqlPageInfo; nodes?: Array<{ path?: string }> };
   commits?: {
     nodes?: Array<{
@@ -193,6 +212,7 @@ export interface PrGateReport {
   ciPending: CiFailure[];
   unresolvedThreads: UnresolvedReviewThread[];
   resolvedThreadsCount: number;
+  changeRequestReviews: ChangeRequestReview[];
   truncated: { files: boolean; reviewThreads: boolean; checks: boolean };
   warnings: PrGateWarning[];
   gatePassed: boolean;
@@ -297,16 +317,24 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   const mergeable = String(prData?.mergeable || "UNKNOWN").toUpperCase();
   const reviewDecision = String(prData?.reviewDecision || "NONE").toUpperCase();
   const body = String(prData?.body || "");
+  const commentBodies = (prData?.comments?.nodes || []).map((c) => String(c?.body || "")).filter(Boolean);
+  const combinedEvidenceText = [body, ...commentBodies].join("\n\n");
   const files = (prData?.files?.nodes || []).map((n) => n?.path || "").filter(Boolean);
 
   const isFrontend = files.some((p) => FE_FILE_RE.test(p));
-  const nonVisualExempt = NON_VISUAL_RE.test(body);
-  const hasImage = IMAGE_RE.test(body);
-  const hasAc = AC_RE.test(body);
+  const nonVisualExempt = NON_VISUAL_RE.test(combinedEvidenceText);
+  const hasImage = IMAGE_RE.test(combinedEvidenceText);
+  const hasAc = AC_RE.test(combinedEvidenceText);
   const conflictTriggered = state === "OPEN" && mergeable === "CONFLICTING";
 
   const { failures: ciFailures, pending: ciPending } = extractCiStatuses(prData);
   const { unresolved: unresolvedThreads, resolvedCount } = extractReviewThreads(prData);
+  const changeRequestReviews: ChangeRequestReview[] = (prData?.reviews?.nodes || [])
+    .filter((r) => String(r?.state || "").toUpperCase() === "CHANGES_REQUESTED" && String(r?.body || "").trim())
+    .map((r) => ({
+      author: r?.author?.login || "unknown",
+      excerpt: String(r?.body || "").trim().replace(/\s+/g, " ").slice(0, 180),
+    }));
 
   const warnings: PrGateWarning[] = [];
   if (conflictTriggered) {
@@ -397,6 +425,7 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
     ciPending,
     unresolvedThreads,
     resolvedThreadsCount: resolvedCount,
+    changeRequestReviews,
     truncated,
     warnings,
     gatePassed: warnings.length === 0,
@@ -534,6 +563,9 @@ export function formatPrReport(report: PrGateReport): string {
     const outdated = th.isOutdated ? " [outdated]" : "";
     const idTag = th.threadId ? ` [id=${th.threadId}]` : "";
     lines.push(`    Thread #${idx + 1} (${th.author} -> last:${th.lastAuthor}) @ ${loc}${outdated}${idTag}: ${th.excerpt}`);
+  });
+  report.changeRequestReviews.forEach((rv, idx) => {
+    lines.push(`    Review #${idx + 1} [CHANGES_REQUESTED] (${rv.author}): ${rv.excerpt}`);
   });
   for (const w of report.warnings) {
     lines.push(`  [GATE ${w.code} - ${w.branch}] ${w.message}`);

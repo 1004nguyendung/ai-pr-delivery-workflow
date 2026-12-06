@@ -39,6 +39,7 @@ import {
   cleanupEvidenceDir,
   collectEvidenceArtifacts,
   extractGitHubAssetUrl,
+  isGitHubAssetUploading,
   isSafeEvidenceDir,
   mergePrBodyEvidence,
   renderUploadedEvidenceMarkdown,
@@ -55,6 +56,7 @@ import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.
 import {
   evaluatePrGates,
   extractReviewThreads,
+  formatPrReport,
   parsePrTarget,
   parseRepo,
   type GraphqlCheckContext,
@@ -64,6 +66,7 @@ import {
 import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.js";
 import {
   downloadBacklogAttachments,
+  fetchBacklogTicket,
   formatTicketMarkdown,
   isValidBacklogHost,
   parseBacklogTarget,
@@ -82,6 +85,7 @@ import {
   formatSrtTime,
   sanitizeNavigationUrl,
   sanitizeNetworkEntry,
+  VisualVerifyDriver,
 } from "../src/visual-driver.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1367,6 +1371,256 @@ test("Feature (v2.5.0): GitHub asset parser, PR body merge idempotency, safe cle
     assert.equal(okDel.status, 200);
     assert.equal(fs.existsSync(runDir), false);
   } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 10. v2.5.2 Deep Audit Hardening Regressions ---
+test("Regression (v2.5.2): Backlog GET redacts API key; security-scan allows git rm .env & locales/auth.json", async () => {
+  const secretKey = "synthetic_get_secret_2520";
+  const target = { spaceHost: "demo.backlog.com", spaceOrigin: "https://demo.backlog.com", issueKey: "PROJ-1" };
+  await assert.rejects(
+    () => fetchBacklogTicket(target, secretKey, { baseOrigin: "http://127.0.0.1:1" }),
+    (err: Error) => !err.message.includes(secretKey) && /Backlog request failed/.test(err.message)
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sec-v252-"));
+  try {
+    execFileSync("git", ["-C", tmp, "init", "-q"]);
+    execFileSync("git", ["-C", tmp, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", tmp, "config", "user.name", "Test"]);
+
+    // Legitimate i18n auth.json and oauth.json MUST NOT trigger forbiddenFiles
+    fs.mkdirSync(path.join(tmp, "src", "locales", "en"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "src", "locales", "en", "auth.json"), '{"login":"Sign in"}\n');
+    fs.writeFileSync(path.join(tmp, "oauth.json"), '{"provider":"github"}\n');
+    execFileSync("git", ["-C", tmp, "add", "src/locales/en/auth.json", "oauth.json"]);
+    assert.equal(scanStagedDiff(tmp).passed, true);
+    assert.equal(scanDirectory(tmp).passed, true);
+
+    // Commit a mistakenly added .env, then stage `git rm .env` — cleanup commit MUST pass
+    fs.writeFileSync(path.join(tmp, ".env"), "PORT=3000\n");
+    execFileSync("git", ["-C", tmp, "add", "-f", ".env"]);
+    execFileSync("git", ["-C", tmp, "commit", "-qm", "oops"]);
+    execFileSync("git", ["-C", tmp, "rm", "-q", ".env"]);
+    const rmScan = scanStagedDiff(tmp);
+    assert.equal(rmScan.passed, true, `git rm .env should pass, got: ${JSON.stringify(rmScan.forbiddenFiles)}`);
+
+    // *.auth.json MUST still be caught
+    fs.writeFileSync(path.join(tmp, "site.auth.json"), "{}\n");
+    execFileSync("git", ["-C", tmp, "add", "-f", "site.auth.json"]);
+    assert.equal(scanStagedDiff(tmp).forbiddenFiles.includes("site.auth.json"), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.5.2): PR Intake honors evidence in PR comments & top-level reviews; GitHub uploading check ignores filenames", () => {
+  const prWithCommentEvidence = evaluatePrGates({
+    ...makePr({ body: "## Summary\nRefactor modal", files: ["src/Modal.tsx"] }),
+    comments: {
+      nodes: [
+        {
+          body: "<!-- pr-delivery-evidence:start -->\n## AC Verification\n- AC-1: Modal opens\n![AC-1](https://github.com/user-attachments/assets/abc-123)\n<!-- pr-delivery-evidence:end -->",
+        },
+      ],
+    },
+    reviews: {
+      nodes: [
+        { state: "CHANGES_REQUESTED", body: "Please handle empty array edge case", author: { login: "reviewer1" } },
+      ],
+    },
+    reviewDecision: "CHANGES_REQUESTED",
+  });
+  assert.equal(prWithCommentEvidence.hasAc, true);
+  assert.equal(prWithCommentEvidence.hasImage, true);
+  assert.equal(prWithCommentEvidence.warnings.some((w) => w.code === "MISSING_FE_SCREENSHOT"), false);
+  assert.equal(prWithCommentEvidence.warnings.some((w) => w.code === "MISSING_AC"), false);
+  assert.equal(prWithCommentEvidence.changeRequestReviews.length, 1);
+  assert.match(formatPrReport(prWithCommentEvidence), /Review #1 \[CHANGES_REQUESTED\] \(reviewer1\): Please handle empty array/);
+
+  assert.equal(isGitHubAssetUploading("![Uploading AC-1.png...]()"), true);
+  assert.equal(
+    isGitHubAssetUploading("![AC-1-uploading-state](https://github.com/user-attachments/assets/abc-123)"),
+    false
+  );
+  assert.equal(
+    extractGitHubAssetUrl("![AC-1-uploading-state](https://github.com/user-attachments/assets/abc-123)"),
+    "https://github.com/user-attachments/assets/abc-123"
+  );
+});
+
+test("Regression (v2.5.2): EnvOrchestrator fail-fast, 0-AC finalize block, Console open-folder/BE-layer/scaffold-sync & Slack webhook", async () => {
+  // 1. EnvOrchestrator must fail fast (< 5s) when spawned BE crashes immediately, surfacing stdout tail
+  const crashOrch = new EnvOrchestrator({
+    envMode: "fullstack-local",
+    feUrl: "http://127.0.0.1:59971",
+    beUrl: "http://127.0.0.1:59972",
+    beCmd: `node -e 'console.log("BOOT_FAILURE_MARKER"); process.exit(2);'`,
+  });
+  const startMs = Date.now();
+  await assert.rejects(
+    () => crashOrch.prepare(),
+    (err: Error) => /exited early \(code=2/.test(err.message) && /BOOT_FAILURE_MARKER/.test(err.message)
+  );
+  assert.ok(Date.now() - startMs < 5000, "waitForUrl should fail fast on dead child instead of waiting 90s");
+  await crashOrch.teardown();
+
+  // 2. VisualVerifyDriver.finalize() MUST block when 0 AC screenshots were captured (Rule E4)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v252-suite-"));
+  const evDir = path.join(tmp, "ev-zero");
+  const cfgPath = path.join(tmp, "config.json");
+  const feRepo = path.join(tmp, "fe-repo");
+  const beRepo = path.join(tmp, "be-repo");
+  fs.mkdirSync(feRepo, { recursive: true });
+  fs.mkdirSync(path.join(beRepo, "openspec", "changes"), { recursive: true });
+  const evRoot = path.join(tmp, "evidence");
+  const runDir = path.join(evRoot, "run-1");
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "shot.webp"), Buffer.from("WEBP"));
+
+  const listeners = new Map<string, (res: unknown) => void>();
+  const fakeMainFrame = {};
+  const fakePage = {
+    addInitScript: async () => {},
+    on: (evt: string, fn: (res: unknown) => void) => listeners.set(evt, fn),
+    mainFrame: () => fakeMainFrame,
+    video: () => null,
+  };
+  const fakeContext = { close: async () => {} };
+  const driver = new VisualVerifyDriver(fakePage as never, {
+    outDir: evDir,
+    title: "Zero AC Test",
+    envMeta: {
+      envMode: "deployed",
+      feUrl: "https://app.example.com",
+      beUrl: "https://app.example.com",
+      expectedApiOrigin: "https://app.example.com",
+    },
+  });
+  await driver.init();
+  listeners.get("response")?.({
+    request: () => ({
+      url: () => "https://app.example.com/",
+      method: () => "GET",
+      resourceType: () => "document",
+      isNavigationRequest: () => true,
+      frame: () => fakeMainFrame,
+    }),
+    status: () => 200,
+  });
+  await assert.rejects(() => driver.finalize(fakeContext as never), /Zero AC screenshots captured/);
+  const allowedRes = await driver.finalize(fakeContext as never, { requireCaptures: false });
+  assert.equal(allowedRes.captures.length, 0);
+
+  // 3. Console: listEvidenceRuns supports .webp; POST /api/evidence/open never crashes server on bad opener;
+  //    GET /api/openspec?layer=be selects beCwd; openspec-scaffold auto-syncs profile.verifyScript
+  saveConfig(
+    {
+      evidenceRoot: evRoot,
+      profiles: [
+        {
+          id: "dual",
+          name: "Dual Repo",
+          repo: "",
+          envMode: "fullstack-local",
+          feUrl: "",
+          beUrl: "",
+          feHealthUrl: "",
+          beHealthUrl: "",
+          feCmd: "",
+          feCwd: feRepo,
+          beCmd: "",
+          beCwd: beRepo,
+          verifyScript: "",
+          storageState: "",
+          ignoreOrigins: "",
+          testCmd: "",
+        },
+      ],
+      activeProfileId: "dual",
+    },
+    cfgPath
+  );
+  assert.deepEqual(listEvidenceRuns(evRoot)[0].screenshots, ["shot.webp"]);
+
+  const { server } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  // 4. Slack webhook alert on FAIL usage log
+  let webhookPayload = "";
+  const webhookServer = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      webhookPayload = Buffer.concat(chunks).toString("utf-8");
+      res.writeHead(200);
+      res.end("ok");
+    });
+  });
+  await new Promise<void>((r) => webhookServer.listen(0, "127.0.0.1", r));
+  const whPort = (webhookServer.address() as AddressInfo).port;
+
+  const prevOpener = process.env.PR_DELIVERY_FOLDER_OPENER;
+  const prevWebhook = process.env.WORKFLOW_ERROR_WEBHOOK_URL;
+  try {
+    process.env.PR_DELIVERY_FOLDER_OPENER = "__nonexistent_opener_binary_xyz__";
+    const badOpen = await fetch(`${base}/api/evidence/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId: "run-1" }),
+    });
+    assert.equal(badOpen.status, 500);
+    // Server must still be alive after opener spawn failure
+    assert.equal((await fetch(`${base}/api/config`)).status, 200);
+
+    const beOs = (await (await fetch(`${base}/api/openspec?layer=be`)).json()) as {
+      initialized: boolean;
+      projectDir: string;
+    };
+    assert.equal(beOs.initialized, true);
+    assert.equal(beOs.projectDir, beRepo);
+
+    const scaffoldOut = path.join(tmp, "auto-bound.mjs");
+    const scRes = await fetch(`${base}/api/jobs/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "openspec-scaffold",
+        params: { projectDir: REPO_ROOT, changeId: "visual-evidence-board", outPath: scaffoldOut },
+      }),
+    });
+    assert.equal(scRes.status, 201);
+    const { job } = (await scRes.json()) as { job: { id: string } };
+    await (await fetch(`${base}/api/jobs/${job.id}/stream`)).text();
+    const afterCfg = loadConfig(cfgPath);
+    assert.equal(afterCfg.profiles[0].verifyScript, scaffoldOut);
+
+    process.env.WORKFLOW_ERROR_WEBHOOK_URL = `http://127.0.0.1:${whPort}/hook`;
+    await appendUsageLog(
+      {
+        task: "TASK-WH-1",
+        type: "BE",
+        mode: "verify",
+        baselineMin: 20,
+        durationMin: 5,
+        stepsAuto: 9,
+        status: "FAIL",
+        note: "Invariant broken",
+      },
+      path.join(tmp, "wh-log.md")
+    );
+    assert.match(webhookPayload, /TASK-WH-1/);
+    assert.match(webhookPayload, /Invariant broken/);
+  } finally {
+    if (prevOpener === undefined) delete process.env.PR_DELIVERY_FOLDER_OPENER;
+    else process.env.PR_DELIVERY_FOLDER_OPENER = prevOpener;
+    if (prevWebhook === undefined) delete process.env.WORKFLOW_ERROR_WEBHOOK_URL;
+    else process.env.WORKFLOW_ERROR_WEBHOOK_URL = prevWebhook;
+    await new Promise<void>((r) => webhookServer.close(() => r()));
     await new Promise<void>((r) => server.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }

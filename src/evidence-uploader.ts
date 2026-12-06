@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { Browser } from "playwright-core";
 import { expandHomePath } from "./console/config-store.js";
 import type { NetworkAuditResult, ValidatedEnvConfig } from "./env-orchestrator.js";
 import type { PrTarget } from "./pr-intake.js";
@@ -155,6 +156,10 @@ export function cleanupEvidenceDir(runDir: string, evidenceRoot?: string): { del
   }
   fs.rmSync(absDir, { recursive: true, force: true });
   return { deleted: true, runDir: absDir };
+}
+
+export function isGitHubAssetUploading(textareaValue: string): boolean {
+  return /!\[Uploading\b[^\]]*\]\(\)/i.test(String(textareaValue || ""));
 }
 
 export function extractGitHubAssetUrl(markdownSnippet: string, hostname?: string): string | null {
@@ -333,6 +338,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
   storageStatePath,
   headed = false,
   maxFileBytes = MAX_GITHUB_FILE_BYTES,
+  onBrowserLaunch,
 }: {
   prUrl: string;
   runDir: string;
@@ -340,6 +346,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
   storageStatePath: string;
   headed?: boolean;
   maxFileBytes?: number;
+  onBrowserLaunch?: (browser: Browser | null) => void;
 }): Promise<GitHubAssetUploadResult> {
   const absState = path.resolve(expandHomePath(storageStatePath));
   if (!fs.existsSync(absState)) {
@@ -383,6 +390,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
 
   const playwright = await import("playwright-core");
   const browser = await launchBrowser(playwright, { headless: !headed });
+  onBrowserLaunch?.(browser);
   try {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -403,9 +411,10 @@ export async function uploadFilesToGitHubPrViaPlaywright({
       .first();
     await textarea.waitFor({ state: "visible", timeout: 15000 });
 
-    const scopedFileInput = page
-      .locator('file-attachment:has(#new_comment_field) input[type="file"], file-attachment:has(textarea[name="comment[body]"]) input[type="file"]')
+    const attachmentHost = page
+      .locator('file-attachment:has(#new_comment_field), file-attachment:has(textarea[name="comment[body]"])')
       .first();
+    const scopedFileInput = attachmentHost.locator('input[type="file"]').first();
     const fileInput =
       (await scopedFileInput.count()) > 0
         ? scopedFileInput
@@ -420,9 +429,21 @@ export async function uploadFilesToGitHubPrViaPlaywright({
       let lastVal = "";
       while (Date.now() < deadline) {
         lastVal = await textarea.inputValue();
-        if (lastVal && !/uploading/i.test(lastVal)) {
+        if (lastVal && !isGitHubAssetUploading(lastVal)) {
           extracted = extractGitHubAssetUrl(lastVal, prHost);
           if (extracted) break;
+        }
+        const uploadErr = await attachmentHost
+          .evaluate((el) => {
+            const cls = el.className || "";
+            if (/\bis-(?:failed|bad-file|too-big|empty|duplicate-filename)\b/.test(cls)) {
+              return (el.querySelector(".upload-enabled, .error, [role='alert']")?.textContent || cls).trim();
+            }
+            return "";
+          })
+          .catch(() => "");
+        if (uploadErr) {
+          throw new Error(`GitHub rejected asset upload for '${rel}': ${uploadErr.slice(0, 160)}`);
         }
         await page.waitForTimeout(350);
       }
@@ -439,6 +460,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
     await textarea.fill("");
     await context.close();
   } finally {
+    onBrowserLaunch?.(null);
     await browser.close();
   }
 

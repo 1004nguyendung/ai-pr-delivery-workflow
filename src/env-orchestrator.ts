@@ -7,7 +7,7 @@
  *   3. `fullstack-local` — BOTH Frontend local AND Backend local running on explicit ports
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import http from "node:http";
 import https from "node:https";
 
@@ -272,16 +272,41 @@ export function probeHttp(urlStr: string, timeoutMs = 4000): Promise<HttpProbeRe
 
 export async function waitForUrl(
   urlStr: string,
-  { timeoutMs = 60000, intervalMs = 600, label = "service" } = {}
+  {
+    timeoutMs = 60000,
+    intervalMs = 600,
+    label = "service",
+    child,
+    getOutputTail,
+  }: {
+    timeoutMs?: number;
+    intervalMs?: number;
+    label?: string;
+    child?: ChildProcess;
+    getOutputTail?: () => string;
+  } = {}
 ): Promise<HttpProbeResult> {
   const deadline = Date.now() + timeoutMs;
   let last: HttpProbeResult = { ok: false, status: 0, error: "not checked" };
   while (Date.now() < deadline) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      const tail = getOutputTail ? getOutputTail().trim() : "";
+      throw new Error(
+        `${label} exited early (code=${child.exitCode ?? "null"}, signal=${child.signalCode ?? "none"}) before ${urlStr} became ready.${
+          tail ? `\nLast output:\n${tail}` : ""
+        }`
+      );
+    }
     last = await probeHttp(urlStr, 3000);
     if (last.ok) return last;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error(`${label} at ${urlStr} not ready after ${timeoutMs}ms (${last.error || `HTTP ${last.status}`})`);
+  const tail = getOutputTail ? getOutputTail().trim() : "";
+  throw new Error(
+    `${label} at ${urlStr} not ready after ${timeoutMs}ms (${last.error || `HTTP ${last.status}`})${
+      tail ? `\nLast output:\n${tail}` : ""
+    }`
+  );
 }
 
 export function auditNetworkOrigin(
@@ -331,7 +356,7 @@ export function auditNetworkOrigin(
 export class EnvOrchestrator {
   public readonly rawCfg: EnvConfigInput;
   public readonly validated: ValidatedEnvConfig;
-  private children: Array<{ child: ChildProcess; label: string }> = [];
+  private children: Array<{ child: ChildProcess; label: string; getTail: () => string }> = [];
 
   constructor(cfg: EnvConfigInput) {
     this.rawCfg = cfg;
@@ -349,12 +374,17 @@ export class EnvOrchestrator {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    child.stdout?.resume();
+    let outputTail = "";
+    const recordTail = (chunk: Buffer): void => {
+      outputTail = (outputTail + chunk.toString("utf-8")).slice(-2048);
+    };
+    child.stdout?.on("data", recordTail);
     child.stderr?.on("data", (c: Buffer) => {
+      recordTail(c);
       const txt = c.toString().trim();
       if (txt) process.stderr.write(`[${label}] ${txt}\n`);
     });
-    this.children.push({ child, label });
+    this.children.push({ child, label, getTail: () => outputTail });
     return child;
   }
 
@@ -372,8 +402,14 @@ export class EnvOrchestrator {
           );
         }
         console.log(`[PHASE] Starting local Backend (${beHealth})`);
-        this._spawn(this.rawCfg.beCmd, { cwd: this.rawCfg.beCwd, label: "BE-LOCAL" });
-        await waitForUrl(beHealth, { timeoutMs: 90000, label: "Local Backend" });
+        const beChild = this._spawn(this.rawCfg.beCmd, { cwd: this.rawCfg.beCwd, label: "BE-LOCAL" });
+        const beEntry = this.children[this.children.length - 1];
+        await waitForUrl(beHealth, {
+          timeoutMs: 90000,
+          label: "Local Backend",
+          child: beChild,
+          getOutputTail: beEntry?.getTail,
+        });
       }
       console.log(`[ENV OK] Local Backend ready: ${beHealth}`);
     } else if (envMode === "fe-local-be-dev") {
@@ -394,16 +430,24 @@ export class EnvOrchestrator {
         }
         console.log(`[PHASE] Starting local Frontend (${feHealth} -> BE ${beUrl})`);
         const forceLocalApi = envMode === "fullstack-local";
-        this._spawn(this.rawCfg.feCmd, {
+        const feChild = this._spawn(this.rawCfg.feCmd, {
           cwd: this.rawCfg.feCwd,
           env: {
             VERIFY_BACKEND_URL: beUrl,
             VITE_API_URL: forceLocalApi ? beUrl : process.env.VITE_API_URL || beUrl,
             NEXT_PUBLIC_API_URL: forceLocalApi ? beUrl : process.env.NEXT_PUBLIC_API_URL || beUrl,
+            REACT_APP_API_URL: forceLocalApi ? beUrl : process.env.REACT_APP_API_URL || beUrl,
+            NUXT_PUBLIC_API_BASE: forceLocalApi ? beUrl : process.env.NUXT_PUBLIC_API_BASE || beUrl,
           },
           label: "FE-LOCAL",
         });
-        await waitForUrl(feHealth, { timeoutMs: 60000, label: "Local Frontend" });
+        const feEntry = this.children[this.children.length - 1];
+        await waitForUrl(feHealth, {
+          timeoutMs: 60000,
+          label: "Local Frontend",
+          child: feChild,
+          getOutputTail: feEntry?.getTail,
+        });
       }
       console.log(`[ENV OK] Local Frontend ready: ${feHealth}`);
     } else {
@@ -425,6 +469,8 @@ export class EnvOrchestrator {
       try {
         if (process.platform !== "win32" && child.pid) {
           process.kill(-child.pid, signal);
+        } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
+          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
         } else {
           child.kill(signal);
         }
