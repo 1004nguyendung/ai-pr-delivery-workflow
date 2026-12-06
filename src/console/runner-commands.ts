@@ -57,6 +57,21 @@ export interface CommandBuilderContext {
 
 type ActionCommandBuilder = (params: Record<string, unknown>, ctx: CommandBuilderContext) => BuiltJobCommand;
 
+function detectNodePackageManagerInTree(startDir: string): "pnpm" | "yarn" | "bun" | "npm" {
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (fs.existsSync(path.join(cur, "pnpm-lock.yaml"))) return "pnpm";
+    if (fs.existsSync(path.join(cur, "yarn.lock"))) return "yarn";
+    if (fs.existsSync(path.join(cur, "bun.lockb")) || fs.existsSync(path.join(cur, "bun.lock"))) return "bun";
+    if (fs.existsSync(path.join(cur, "package-lock.json"))) return "npm";
+    if (fs.existsSync(path.join(cur, ".git"))) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return "npm";
+}
+
 export function detectProjectTestCommand(projectDir: string): string | null {
   const dir = path.resolve(projectDir);
   if (!fs.existsSync(dir)) return null;
@@ -66,10 +81,7 @@ export function detectProjectTestCommand(projectDir: string): string | null {
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { scripts?: Record<string, string> };
       if (pkg?.scripts?.test && !pkg.scripts.test.includes("no test specified")) {
-        if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm test";
-        if (fs.existsSync(path.join(dir, "yarn.lock"))) return "yarn test";
-        if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun test";
-        return "npm test";
+        return `${detectNodePackageManagerInTree(dir)} test`;
       }
     } catch {
       // ignore malformed package.json

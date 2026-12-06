@@ -39,8 +39,61 @@ export interface OpenSpecWorkspaceInfo {
   initialized: boolean;
   projectDir: string;
   openspecDir: string;
+  inheritedFromParent?: boolean;
   changes: OpenSpecChangeSummary[];
   mainSpecsCount: number;
+}
+
+export interface ResolvedOpenSpecRoot {
+  root: string;
+  openspecDir: string;
+  found: boolean;
+  inheritedFromParent: boolean;
+}
+
+/**
+ * Resolve the effective OpenSpec workspace root for `projectDir`.
+ * Supports monorepo sub-apps (e.g. `<repo>/apps/advertiser`) where `openspec/`
+ * lives at the enclosing Git repository root (`<repo>/openspec/`).
+ * Never escapes above the enclosing `.git` boundary, and never walks up when
+ * `projectDir` is not inside a Git repository.
+ */
+export function resolveOpenSpecRoot(projectDir = process.cwd()): ResolvedOpenSpecRoot {
+  const start = path.resolve(projectDir);
+  const directDir = path.join(start, "openspec");
+  if (fs.existsSync(directDir)) {
+    return { root: start, openspecDir: directDir, found: true, inheritedFromParent: false };
+  }
+
+  const ancestors: string[] = [];
+  let cur = start;
+  let gitRoot: string | null = null;
+  while (true) {
+    ancestors.push(cur);
+    if (fs.existsSync(path.join(cur, ".git"))) {
+      gitRoot = cur;
+      break;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  if (gitRoot) {
+    for (const candidate of ancestors) {
+      const candidateOpenSpec = path.join(candidate, "openspec");
+      if (fs.existsSync(candidateOpenSpec)) {
+        return {
+          root: candidate,
+          openspecDir: candidateOpenSpec,
+          found: true,
+          inheritedFromParent: candidate !== start,
+        };
+      }
+    }
+  }
+
+  return { root: start, openspecDir: directDir, found: false, inheritedFromParent: false };
 }
 
 export interface OpenSpecValidationResult {
@@ -130,12 +183,13 @@ export function parseTasksProgress(tasksMarkdown: string): TasksProgress {
 }
 
 export function listOpenSpecChanges(projectDir = process.cwd()): OpenSpecWorkspaceInfo {
-  const root = path.resolve(projectDir);
-  const openspecDir = path.join(root, "openspec");
+  const resolved = resolveOpenSpecRoot(projectDir);
+  const root = resolved.root;
+  const openspecDir = resolved.openspecDir;
   const changesDir = path.join(openspecDir, "changes");
   const specsDir = path.join(openspecDir, "specs");
 
-  if (!fs.existsSync(openspecDir)) {
+  if (!resolved.found) {
     return {
       initialized: false,
       projectDir: root,
@@ -201,14 +255,16 @@ export function listOpenSpecChanges(projectDir = process.cwd()): OpenSpecWorkspa
     initialized: true,
     projectDir: root,
     openspecDir,
+    ...(resolved.inheritedFromParent ? { inheritedFromParent: true } : {}),
     changes: changes.sort((a, b) => a.id.localeCompare(b.id)),
     mainSpecsCount,
   };
 }
 
 export function validateOpenSpec(projectDir = process.cwd(), changeId: string | null = null): OpenSpecValidationResult {
-  const root = path.resolve(projectDir);
-  if (!fs.existsSync(path.join(root, "openspec"))) {
+  const resolved = resolveOpenSpecRoot(projectDir);
+  const root = resolved.root;
+  if (!resolved.found) {
     throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
   }
 
@@ -281,13 +337,17 @@ export function scaffoldFromOpenSpecChange(
  * - Adds `openspec/` to `<git-common-dir>/info/exclude` (applies across repo and all git worktrees)
  */
 export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocalResult {
-  const root = path.resolve(projectDir);
-  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-    throw new Error(`Project directory does not exist: ${root}`);
+  const requested = path.resolve(projectDir);
+  if (!fs.existsSync(requested) || !fs.statSync(requested).isDirectory()) {
+    throw new Error(`Project directory does not exist: ${requested}`);
   }
 
+  // If a monorepo ancestor (within the same Git repo) already has openspec/, reuse it
+  // rather than creating a duplicate nested openspec/ inside apps/<portal>.
+  const resolved = resolveOpenSpecRoot(requested);
+  const root = resolved.found ? resolved.root : requested;
   const openspecDir = path.join(root, "openspec");
-  const alreadyInitialized = fs.existsSync(openspecDir);
+  const alreadyInitialized = resolved.found;
   if (!alreadyInitialized) {
     execOpenSpec(["init", "--tools", "none", "--no-animation", root], root);
   }
@@ -358,12 +418,13 @@ export function archiveOpenSpecChange(
   changeId: string,
   { skipSpecs = false }: { skipSpecs?: boolean } = {}
 ): OpenSpecArchiveResult {
-  const root = path.resolve(projectDir);
+  const resolved = resolveOpenSpecRoot(projectDir);
+  const root = resolved.root;
   const cleanId = String(changeId || "").trim();
   if (!cleanId) {
     throw new Error("Usage: pr-delivery openspec archive <changeId> [--project <dir>] [--skip-specs]");
   }
-  if (!fs.existsSync(path.join(root, "openspec"))) {
+  if (!resolved.found) {
     throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
   }
 

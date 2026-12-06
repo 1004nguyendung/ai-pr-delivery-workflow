@@ -9,6 +9,7 @@ import {
   archiveOpenSpecChange,
   initOpenSpecLocal,
   listOpenSpecChanges,
+  resolveOpenSpecRoot,
   scaffoldFromOpenSpecChange,
   validateOpenSpec,
 } from "../openspec-bridge.js";
@@ -199,7 +200,13 @@ export async function cmdOpenSpec(positional: string[], flags: CliFlags): Promis
   }
 
   if (sub === "validate") {
-    if (!flags.json) console.log(`[PHASE] Running openspec validate --strict (${changeId || "all"})`);
+    const resolved = resolveOpenSpecRoot(projectDir);
+    if (!flags.json) {
+      if (resolved.found && resolved.inheritedFromParent) {
+        console.log(`[INFO] Resolved monorepo OpenSpec root: ${resolved.root}`);
+      }
+      console.log(`[PHASE] Running openspec validate --strict (${changeId || "all"})`);
+    }
     const res = validateOpenSpec(projectDir, changeId);
     if (flags.json) {
       console.log(JSON.stringify(res, null, 2));

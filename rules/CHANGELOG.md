@@ -12,6 +12,12 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.7.4` — 2026-12-07 (Monorepo OpenSpec & Lockfile Root Resolution)
+- **Monorepo Sub-App Support (`src/openspec-bridge.ts`, `src/commands/intake.ts`, `src/console/runner-commands.ts`):**
+  - Added `resolveOpenSpecRoot()` so running `openspec list | validate | scaffold | archive | init-local` from a monorepo sub-app directory (e.g. `<repo>/apps/advertiser`) automatically walks up within the enclosing `.git` boundary to discover `<repo>/openspec/` instead of failing with `No openspec/ directory found` or creating duplicate nested `openspec/` folders. Never escapes above `.git` or outside non-Git directories.
+  - Enhanced `detectProjectTestCommand()` to detect `yarn.lock` / `pnpm-lock.yaml` / `bun.lock` up to the enclosing `.git` root so monorepo sub-apps resolve the right package manager (`yarn test` / `pnpm test` / `bun test`).
+  - Added regression test (`tests/openspec-and-installer.test.ts`; **46/46** unit/integration tests + **3/3** Playwright E2E).
+
 ### `v2.7.3` — 2026-12-06 (Interactive Quick Start Checklist, Daily Chat Command Builder & Windows CI Fix)
 - **Zero-Friction Member Onboarding in Console (`src/console/setup-status.ts`, `src/console/public/js/onboarding.js`, `src/console/public/index.html`):**
   - Added live `GET /api/setup-status` endpoint inspecting real local machine state (Antigravity/Claude skill + trigger rule links, global `pr-delivery` CLI, workspace App URL/Working Directory/Backend config, Backlog credentials, App/GitHub auth sessions, and recorded evidence runs).

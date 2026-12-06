@@ -11,12 +11,14 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-archiveOpenSpecChange,
-initOpenSpecLocal,
-listOpenSpecChanges,
-scaffoldFromOpenSpecChange,
-validateOpenSpec,
+  archiveOpenSpecChange,
+  initOpenSpecLocal,
+  listOpenSpecChanges,
+  resolveOpenSpecRoot,
+  scaffoldFromOpenSpecChange,
+  validateOpenSpec,
 } from "../src/openspec-bridge.js";
+import { detectProjectTestCommand } from "../src/console/runner.js";
 import { parseOpenSpec } from "../src/openspec-parser.js";
 import { CLI,INSTALL_PS1,INSTALL_SH,REPO_ROOT } from "./helpers.js";
 
@@ -124,6 +126,68 @@ test("Regression (v2.3.1): OpenSpec parser handles RENAMED/BUT & archiveOpenSpec
     assert.equal(fs.existsSync(chDir), false);
     const archiveEntries = fs.readdirSync(path.join(tmp, "openspec", "changes", "archive"));
     assert.ok(archiveEntries.some((e) => e.includes("sample-arch")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.7.4): Monorepo sub-apps resolve enclosing Git root openspec/ and lockfile package manager", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "monorepo-os-"));
+  try {
+    // 1. Monorepo with openspec/ + yarn.lock at Git root, sub-app at apps/advertiser
+    const monoRoot = path.join(tmp, "adpul-frontend");
+    const subApp = path.join(monoRoot, "apps", "advertiser");
+    fs.mkdirSync(subApp, { recursive: true });
+    execFileSync("git", ["-C", monoRoot, "init", "-q"]);
+    fs.writeFileSync(path.join(monoRoot, "yarn.lock"), "# yarn lockfile v1\n");
+    fs.writeFileSync(
+      path.join(subApp, "package.json"),
+      JSON.stringify({ name: "advertiser", scripts: { test: "vitest run" } })
+    );
+
+    // Initialize OpenSpec at monorepo root with a valid change
+    initOpenSpecLocal(monoRoot);
+    const chDir = path.join(monoRoot, "openspec", "changes", "mono-feature");
+    fs.mkdirSync(path.join(chDir, "specs", "adv"), { recursive: true });
+    fs.writeFileSync(path.join(chDir, "proposal.md"), "# Monorepo Feature\n\n## Why\nMonorepo test.\n");
+    fs.writeFileSync(path.join(chDir, "tasks.md"), "- [x] Done\n");
+    fs.writeFileSync(
+      path.join(chDir, "specs", "adv", "spec.md"),
+      "## ADDED Requirements\n\n### Requirement: Sub-app Validation\nThe system SHALL resolve monorepo root.\n\n#### Scenario: Works from sub-app\n- **WHEN** validated from apps/advertiser\n- **THEN** uses monorepo root openspec\n"
+    );
+
+    const resolved = resolveOpenSpecRoot(subApp);
+    assert.equal(resolved.found, true);
+    assert.equal(resolved.inheritedFromParent, true);
+    assert.equal(resolved.root, monoRoot);
+
+    const listed = listOpenSpecChanges(subApp);
+    assert.equal(listed.initialized, true);
+    assert.equal(listed.inheritedFromParent, true);
+    assert.equal(listed.projectDir, monoRoot);
+    assert.equal(listed.changes.length, 1);
+    assert.equal(listed.changes[0].id, "mono-feature");
+
+    const val = validateOpenSpec(subApp, "mono-feature");
+    assert.equal(val.passed, true, `monorepo validate failed: ${val.raw}`);
+
+    // initOpenSpecLocal from sub-app MUST reuse monorepo root instead of creating duplicate apps/advertiser/openspec/
+    const reinit = initOpenSpecLocal(subApp);
+    assert.equal(reinit.alreadyInitialized, true);
+    assert.equal(reinit.projectDir, monoRoot);
+    assert.equal(fs.existsSync(path.join(subApp, "openspec")), false);
+
+    // detectProjectTestCommand MUST find yarn.lock at monorepo root -> "yarn test"
+    assert.equal(detectProjectTestCommand(subApp), "yarn test");
+
+    // 2. Non-Git directory MUST NOT escape upward to an unrelated parent openspec/
+    const outsideParent = path.join(tmp, "non-git-parent");
+    const outsideChild = path.join(outsideParent, "child");
+    fs.mkdirSync(path.join(outsideParent, "openspec"), { recursive: true });
+    fs.mkdirSync(outsideChild, { recursive: true });
+    const nonGitResolved = resolveOpenSpecRoot(outsideChild);
+    assert.equal(nonGitResolved.found, false);
+    assert.equal(nonGitResolved.root, outsideChild);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
