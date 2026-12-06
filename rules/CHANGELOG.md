@@ -18,7 +18,7 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
   - `src/visual-driver.ts` & `src/ticket-intake.ts`: Added 60s execution timeouts to `ffmpeg` transcoding/remuxing and increased Backlog attachment upload timeout to 90s for large video files.
 - **Auth, Process Lifecycle & Security:**
   - `src/cli.ts`: Hardened non-TTY `auth-save` with baseline state comparison (`isLoginPageUrl` + `hasAuthStateProgressed`) and atomic temp-file writes (`writeFileAtomicSync`, mode `0600`) so closing/canceling a login window (e.g. GitHub `logged_in=no`) never clobbers a valid existing `*.auth.json`.
-  - `src/console/runner.ts` & `src/console/server.ts`: Added `stopAllRunningJobsAsync()` and updated `closeServerGracefully()` to wait for active child jobs (`SIGTERM -> SIGKILL`) before exiting; preserved GHES hostnames on `pr-intake` profile fallback.
+  - `src/console/runner.ts`, `src/console/server.ts` & `src/env-orchestrator.ts`: Added `stopAllRunningJobsAsync()` + POSIX process-group liveness checks (`process.kill(-pgid, 0)`) so `SIGTERM -> SIGKILL` escalation reliably kills stubborn grandchildren even after `/bin/sh`/`dash` exits on Linux, and `closeServerGracefully()` waits for job teardown before exiting; preserved GHES hostnames on `pr-intake` profile fallback.
   - `src/security-scan.ts`: Checked `FORBIDDEN_FILE_RE` across all non-gitignored candidate files (catching untracked `.env`/`.pem`/`*.auth.json` before `git add .`) and canonicalized git/target paths via `fs.realpathSync` to fix macOS `/var` ↔ `/private/var` relative-path mismatches.
   - `tests/all.test.ts`: Expanded automated test suite to **31 passing tests**.
 

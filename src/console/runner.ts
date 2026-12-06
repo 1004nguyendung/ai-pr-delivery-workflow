@@ -619,10 +619,22 @@ export class JobRunner {
     return this._publicJob(job);
   }
 
+  private _isProcessGroupAlive(child: ChildProcess): boolean {
+    if (process.platform !== "win32" && child.pid) {
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException)?.code === "EPERM";
+      }
+    }
+    return child.exitCode === null && child.signalCode === null;
+  }
+
   stopJob(id: string, graceMs = 2000): PublicJob | null {
     const job = this.jobs.get(id);
     if (!job) return null;
-    if (job.child && job.child.exitCode === null && job.child.signalCode === null) {
+    if (job.child && this._isProcessGroupAlive(job.child)) {
       const child = job.child;
       job.status = "stopped";
       const sendSig = (signal: NodeJS.Signals): void => {
@@ -641,13 +653,15 @@ export class JobRunner {
       sendSig("SIGTERM");
       this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
       const killTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
+        if (this._isProcessGroupAlive(child)) {
           sendSig("SIGKILL");
           this._appendLog(job, "meta", "[STOP] Escalated to SIGKILL for unresponsive job process group.");
         }
       }, graceMs);
       killTimer.unref();
-      child.once("exit", () => clearTimeout(killTimer));
+      child.once("close", () => {
+        if (!this._isProcessGroupAlive(child)) clearTimeout(killTimer);
+      });
     }
     return this._publicJob(job);
   }
@@ -677,23 +691,28 @@ export class JobRunner {
       if (job.status !== "running") continue;
       const child = job.child;
       this.stopJob(job.id, graceMs);
-      if (child && child.exitCode === null && child.signalCode === null) {
+      if (child && this._isProcessGroupAlive(child)) {
         waiters.push(
           new Promise<void>((resolve) => {
-            const capTimer = setTimeout(() => {
-              child.off("exit", onDone);
-              child.off("close", onDone);
-              resolve();
-            }, graceMs + 750);
-            capTimer.unref();
-            const onDone = (): void => {
+            let settled = false;
+            const finish = (): void => {
+              if (settled) return;
+              settled = true;
               clearTimeout(capTimer);
-              child.off("exit", onDone);
-              child.off("close", onDone);
+              clearInterval(pollTimer);
+              child.off("close", onClose);
               resolve();
             };
-            child.once("exit", onDone);
-            child.once("close", onDone);
+            const onClose = (): void => {
+              if (!this._isProcessGroupAlive(child)) finish();
+            };
+            const pollTimer = setInterval(() => {
+              if (!this._isProcessGroupAlive(child)) finish();
+            }, 50);
+            pollTimer.unref();
+            const capTimer = setTimeout(finish, graceMs + 750);
+            capTimer.unref();
+            child.once("close", onClose);
           })
         );
       }

@@ -1836,9 +1836,10 @@ test("Regression (v2.5.3): Graceful shutdown kills stubborn jobs before exit, GH
     );
     assert.ok(ghesSpec.args.includes("https://git.corp.local/team/api/pull/99"));
 
-    // 3. closeServerGracefully MUST wait for stubborn SIGTERM-ignoring child job to be SIGKILLed before onDone
+    // 3. closeServerGracefully MUST wait for stubborn SIGTERM-ignoring grandchild job (e.g. under dash/sh) to be SIGKILLed before onDone
     if (process.platform !== "win32") {
-      const stubbornCmd = `node -e 'const fs=require("fs"); process.on("SIGTERM", ()=>{}); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'`;
+      // `; true` prevents /bin/sh from exec()-optimizing away the shell, exercising real grandchild process-group escalation
+      const stubbornCmd = `node -e 'const fs=require("fs"); process.on("SIGTERM", ()=>{}); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'; true`;
       saveConfig(
         {
           profiles: [{ ...cfg.profiles[0], feCwd: tmp, testCmd: stubbornCmd }],
@@ -1856,24 +1857,35 @@ test("Regression (v2.5.3): Graceful shutdown kills stubborn jobs before exit, GH
       });
       assert.equal(runRes.status, 201);
 
-      const deadline = Date.now() + 4000;
-      while (!fs.existsSync(pidFile) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 40));
-      }
-      assert.ok(fs.existsSync(pidFile), "Stubborn job should write its PID");
-      const childPid = Number(fs.readFileSync(pidFile, "utf-8").trim());
-      assert.ok(childPid > 0);
-
-      await new Promise<void>((resolve) => closeServerGracefully(server, runner, resolve, { graceMs: 350 }));
-      await new Promise((r) => setTimeout(r, 100));
-
-      let alive = true;
+      let childPid = 0;
       try {
-        process.kill(childPid, 0);
-      } catch {
-        alive = false;
+        const deadline = Date.now() + 4000;
+        while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        assert.ok(fs.existsSync(pidFile), "Stubborn job should write its PID");
+        childPid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+        assert.ok(childPid > 0);
+
+        await new Promise<void>((resolve) => closeServerGracefully(server, runner, resolve, { graceMs: 350 }));
+        await new Promise((r) => setTimeout(r, 100));
+
+        let alive = true;
+        try {
+          process.kill(childPid, 0);
+        } catch {
+          alive = false;
+        }
+        assert.equal(alive, false, `Stubborn grandchild pid ${childPid} survived closeServerGracefully!`);
+      } finally {
+        if (childPid > 0) {
+          try {
+            process.kill(childPid, "SIGKILL");
+          } catch {
+            // already dead
+          }
+        }
       }
-      assert.equal(alive, false, `Stubborn child pid ${childPid} survived closeServerGracefully!`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

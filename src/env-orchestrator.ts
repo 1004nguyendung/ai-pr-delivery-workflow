@@ -479,23 +479,44 @@ export class EnvOrchestrator {
       }
     };
 
+    const isGroupAlive = (child: ChildProcess): boolean => {
+      if (process.platform !== "win32" && child.pid) {
+        try {
+          process.kill(-child.pid, 0);
+          return true;
+        } catch (err) {
+          return (err as NodeJS.ErrnoException)?.code === "EPERM";
+        }
+      }
+      return child.exitCode === null && child.signalCode === null;
+    };
+
     const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<boolean> => {
-      if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+      if (!isGroupAlive(child)) return Promise.resolve(true);
       return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          child.off("exit", onExit);
-          resolve(false);
-        }, timeoutMs);
-        const onExit = (): void => {
+        let settled = false;
+        const finish = (ok: boolean): void => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
-          resolve(true);
+          clearInterval(poll);
+          child.off("close", onClose);
+          resolve(ok);
         };
-        child.once("exit", onExit);
+        const onClose = (): void => {
+          if (!isGroupAlive(child)) finish(true);
+        };
+        const poll = setInterval(() => {
+          if (!isGroupAlive(child)) finish(true);
+        }, 50);
+        poll.unref();
+        const timer = setTimeout(() => finish(!isGroupAlive(child)), timeoutMs);
+        child.once("close", onClose);
       });
     };
 
     for (const { child, label } of active) {
-      if (child.exitCode !== null || child.signalCode !== null) continue;
+      if (!isGroupAlive(child)) continue;
       sendSignal(child, "SIGTERM");
       const exited = await waitForExit(child, graceMs);
       if (!exited) {
