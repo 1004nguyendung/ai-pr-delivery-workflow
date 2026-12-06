@@ -4,21 +4,100 @@
  * Strict security: validates Backlog hostnames, never logs or leaks API keys in errors.
  */
 
-const ALLOWED_BACKLOG_SUFFIXES = [".backlog.com", ".backlog.jp", ".backlogtool.com"];
+const ALLOWED_BACKLOG_SUFFIXES = [".backlog.com", ".backlog.jp", ".backlogtool.com"] as const;
 
-export function isValidBacklogHost(hostname) {
+export interface BacklogTarget {
+  spaceHost: string;
+  spaceOrigin: string;
+  issueKey: string;
+}
+
+export interface TicketAttachment {
+  id: number;
+  name: string;
+  size: number;
+}
+
+export interface TicketChildIssue {
+  issueKey: string;
+  summary: string;
+  issueType: string;
+  status: string;
+  assignee: string;
+}
+
+export interface TicketComment {
+  id?: number;
+  author: string;
+  created: string;
+  content: string;
+  changes: string[];
+}
+
+export interface NormalizedTicket {
+  provider: "backlog";
+  issueKey: string;
+  url: string;
+  summary: string;
+  issueType: string;
+  status: string;
+  priority: string;
+  assignee: string;
+  reporter: string;
+  parentIssueId?: number | null;
+  categories?: string[];
+  milestones?: string[];
+  versions?: string[];
+  dueDate?: string | null;
+  created?: string;
+  updated?: string;
+  description: string;
+  attachments?: TicketAttachment[];
+  childIssues?: TicketChildIssue[];
+  comments?: TicketComment[];
+}
+
+interface BacklogApiIssue {
+  id?: number;
+  issueKey?: string;
+  summary?: string;
+  issueType?: { name?: string };
+  status?: { name?: string };
+  priority?: { name?: string };
+  assignee?: { name?: string } | null;
+  createdUser?: { name?: string } | null;
+  parentIssueId?: number | null;
+  category?: Array<{ name: string }>;
+  milestone?: Array<{ name: string }>;
+  versions?: Array<{ name: string }>;
+  dueDate?: string | null;
+  created?: string;
+  updated?: string;
+  description?: string | null;
+  attachments?: Array<{ id: number; name: string; size: number }>;
+}
+
+interface BacklogApiComment {
+  id?: number;
+  content?: string | null;
+  created?: string;
+  createdUser?: { name?: string } | null;
+  changeLog?: Array<{ field: string; originalValue?: string | null; newValue?: string | null }>;
+}
+
+export function isValidBacklogHost(hostname: string): boolean {
   const h = String(hostname || "").trim().toLowerCase();
   return ALLOWED_BACKLOG_SUFFIXES.some((s) => h.endsWith(s) && h.length > s.length);
 }
 
-export function parseBacklogTarget(rawInput, defaultSpaceHost = "") {
+export function parseBacklogTarget(rawInput: string | undefined, defaultSpaceHost = ""): BacklogTarget {
   const trimmed = String(rawInput || "").trim();
   if (!trimmed) {
     throw new Error("Ticket URL or issue key is required (e.g. https://<space>.backlog.com/view/PROJ-123).");
   }
 
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-    let parsed;
+    let parsed: URL;
     try {
       parsed = new URL(trimmed);
     } catch {
@@ -61,7 +140,7 @@ export function parseBacklogTarget(rawInput, defaultSpaceHost = "") {
   };
 }
 
-export function resolveBacklogApiKey(config = null) {
+export function resolveBacklogApiKey(config?: { integrations?: { backlogApiKey?: string } } | null): string {
   const key = String(process.env.BACKLOG_API_KEY || config?.integrations?.backlogApiKey || "").trim();
   if (!key) {
     throw new Error(
@@ -71,7 +150,12 @@ export function resolveBacklogApiKey(config = null) {
   return key;
 }
 
-async function backlogGetJson(spaceOrigin, apiPath, apiKey, queryParams = {}) {
+async function backlogGetJson<T>(
+  spaceOrigin: string,
+  apiPath: string,
+  apiKey: string,
+  queryParams: Record<string, string | number | Array<string | number>> = {}
+): Promise<T> {
   const url = new URL(`${spaceOrigin}${apiPath}`);
   url.searchParams.set("apiKey", apiKey);
   for (const [k, v] of Object.entries(queryParams)) {
@@ -82,7 +166,7 @@ async function backlogGetJson(spaceOrigin, apiPath, apiKey, queryParams = {}) {
     }
   }
 
-  let res;
+  let res: Response;
   try {
     res = await fetch(url.toString(), {
       method: "GET",
@@ -90,43 +174,43 @@ async function backlogGetJson(spaceOrigin, apiPath, apiKey, queryParams = {}) {
       signal: AbortSignal.timeout(15000),
     });
   } catch (err) {
-    throw new Error(`Backlog request failed for ${apiPath}: ${err.message}`);
+    throw new Error(`Backlog request failed for ${apiPath}: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   if (!res.ok) {
     let detail = "";
     try {
-      const errJson = await res.json();
+      const errJson = (await res.json()) as { errors?: Array<{ message: string }> };
       detail = errJson?.errors?.map((e) => e.message).join("; ") || "";
     } catch {
       // ignore non-JSON body
     }
     throw new Error(`Backlog API HTTP ${res.status} on ${apiPath}${detail ? `: ${detail}` : ""}`);
   }
-  return res.json();
+  return (await res.json()) as T;
 }
 
-export async function fetchBacklogTicket(target, apiKey) {
+export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string): Promise<NormalizedTicket> {
   const { spaceOrigin, issueKey } = target;
   const [issue, rawComments] = await Promise.all([
-    backlogGetJson(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}`, apiKey),
-    backlogGetJson(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}/comments`, apiKey, {
+    backlogGetJson<BacklogApiIssue>(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}`, apiKey),
+    backlogGetJson<BacklogApiComment[]>(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}/comments`, apiKey, {
       count: 50,
       order: "asc",
     }),
   ]);
 
-  let childIssues = [];
+  let childIssues: TicketChildIssue[] = [];
   if (issue?.id) {
     try {
-      const kids = await backlogGetJson(spaceOrigin, "/api/v2/issues", apiKey, {
+      const kids = await backlogGetJson<BacklogApiIssue[]>(spaceOrigin, "/api/v2/issues", apiKey, {
         "parentIssueId[]": [issue.id],
         count: 50,
       });
       if (Array.isArray(kids)) {
         childIssues = kids.map((k) => ({
-          issueKey: k.issueKey,
-          summary: k.summary,
+          issueKey: k.issueKey || "",
+          summary: k.summary || "",
           issueType: k.issueType?.name || "",
           status: k.status?.name || "",
           assignee: k.assignee?.name || "Unassigned",
@@ -137,7 +221,7 @@ export async function fetchBacklogTicket(target, apiKey) {
     }
   }
 
-  const comments = (Array.isArray(rawComments) ? rawComments : [])
+  const comments: TicketComment[] = (Array.isArray(rawComments) ? rawComments : [])
     .map((c) => {
       const text = String(c.content || "").trim();
       const changes = (c.changeLog || [])
@@ -181,17 +265,19 @@ export async function fetchBacklogTicket(target, apiKey) {
   };
 }
 
-export function formatTicketMarkdown(ticket) {
+export function formatTicketMarkdown(ticket: Partial<NormalizedTicket> & { issueKey: string; summary: string }): string {
   const lines = [
     `# [${ticket.issueKey}] ${ticket.summary}`,
-    `- **URL:** ${ticket.url}`,
+    `- **URL:** ${ticket.url || ""}`,
     `- **Type:** ${ticket.issueType || "N/A"} | **Status:** ${ticket.status || "N/A"} | **Priority:** ${ticket.priority || "N/A"}`,
-    `- **Assignee:** ${ticket.assignee} | **Reporter:** ${ticket.reporter}`,
+    `- **Assignee:** ${ticket.assignee || "Unassigned"} | **Reporter:** ${ticket.reporter || "Unknown"}`,
   ];
   if (ticket.categories?.length) lines.push(`- **Categories:** ${ticket.categories.join(", ")}`);
   if (ticket.milestones?.length) lines.push(`- **Milestones:** ${ticket.milestones.join(", ")}`);
   if (ticket.attachments?.length) {
-    lines.push(`- **Attachments (${ticket.attachments.length}):** ${ticket.attachments.map((a) => `${a.name} (${a.size}B)`).join(", ")}`);
+    lines.push(
+      `- **Attachments (${ticket.attachments.length}):** ${ticket.attachments.map((a) => `${a.name} (${a.size}B)`).join(", ")}`
+    );
   }
 
   lines.push("", "## Description", ticket.description || "_(empty)_");

@@ -1,6 +1,5 @@
 /**
  * Safe Structured Usage Logger, Summary Aggregator & Failure Alert Emitter (A3 / Layer 1).
- * Pure Node.js ESM.
  */
 
 import fs from "node:fs";
@@ -15,18 +14,54 @@ export const USAGE_HEADER =
 const VALID_TYPES = new Set(["FE", "BE", "FULLSTACK", "DOCS", "INFRA"]);
 const VALID_STATUSES = new Set(["PASS", "FAIL"]);
 
-export function defaultUsageLogPath() {
+export interface UsageLogInput {
+  timestamp?: string;
+  task: string;
+  type: string;
+  mode?: string;
+  baselineMin: number;
+  durationMin: number;
+  stepsAuto: number;
+  status: string;
+  note?: string;
+}
+
+export interface UsageLogRow {
+  timestamp: string;
+  task: string;
+  type: string;
+  mode: string;
+  baselineMin: number;
+  actualMin: number;
+  autoSteps: string;
+  status: string;
+  notes: string;
+}
+
+export interface UsageLogSummary {
+  totalRuns: number;
+  passRuns: number;
+  failRuns: number;
+  passRatePct: number;
+  avgBaselineMin: number;
+  avgActualMin: number;
+  totalTimeSavedMin: number;
+  timeSavedPct: number;
+  avgAutomationPct: number;
+}
+
+export function defaultUsageLogPath(): string {
   return process.env.WORKFLOW_LOG_FILE || path.join(os.homedir(), ".pr-delivery-usage-log.md");
 }
 
-export function sanitizeCell(value) {
+export function sanitizeCell(value: unknown): string {
   return String(value ?? "")
     .replace(/\r?\n/g, " ")
     .replace(/\|/g, "\\|")
     .trim();
 }
 
-export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAuto, status }) {
+export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAuto, status }: UsageLogInput): void {
   if (!task || !String(task).trim()) {
     throw new Error("--task must be a non-empty string.");
   }
@@ -44,31 +79,41 @@ export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAu
   }
 }
 
-export function formatLogRow({ timestamp, task, type, mode, baselineMin, durationMin, stepsAuto, status, note }) {
-  const fmtNum = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+export function formatLogRow({
+  timestamp,
+  task,
+  type,
+  mode,
+  baselineMin,
+  durationMin,
+  stepsAuto,
+  status,
+  note,
+}: Required<Pick<UsageLogInput, "timestamp">> & UsageLogInput): string {
+  const fmtNum = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1));
   const cols = [
     sanitizeCell(timestamp),
     sanitizeCell(task),
     String(type).toUpperCase(),
-    sanitizeCell(mode),
+    sanitizeCell(mode || "full"),
     fmtNum(baselineMin),
     fmtNum(durationMin),
     `${stepsAuto}/10`,
     String(status).toUpperCase(),
-    sanitizeCell(note),
+    sanitizeCell(note || ""),
   ];
   return `| ${cols.join(" | ")} |\n`;
 }
 
-export function splitMarkdownRow(line) {
+export function splitMarkdownRow(line: string): string[] {
   let inner = String(line || "").trim();
   if (inner.startsWith("|")) inner = inner.slice(1);
   if (inner.endsWith("|")) inner = inner.slice(0, -1);
   return inner.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
 }
 
-export function parseUsageLog(content) {
-  const rows = [];
+export function parseUsageLog(content: string): { rows: UsageLogRow[]; summary: UsageLogSummary } {
+  const rows: UsageLogRow[] = [];
   for (const line of String(content || "").split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) continue;
@@ -111,7 +156,10 @@ export function parseUsageLog(content) {
   };
 }
 
-export async function appendUsageLog(entry, logFile = defaultUsageLogPath()) {
+export async function appendUsageLog(
+  entry: UsageLogInput,
+  logFile = defaultUsageLogPath()
+): Promise<{ timestamp: string; logFile: string; row: string }> {
   validateLogEntry(entry);
   const now = new Date();
   const timestamp =
@@ -138,7 +186,7 @@ export async function appendUsageLog(entry, logFile = defaultUsageLogPath()) {
           }),
         });
       } catch (err) {
-        console.error(`[WARN] Failed to deliver webhook alert: ${err.message}`);
+        console.error(`[WARN] Failed to deliver webhook alert: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }

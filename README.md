@@ -2,115 +2,126 @@
 
 [![CI](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml/badge.svg)](https://github.com/1004nguyendung/ai-pr-delivery-workflow/actions/workflows/ci.yml)
 
-> **Một dòng lệnh ngắn (`bug` · `task` · `epic` · `pr` · `qa`) → Soi mã nguồn chốt Q&A → Khóa đặc tả OpenSpec → Code & tự phản biện 4 luật → Tự quay video & ảnh đóng khung từng AC trên môi trường thật → Bàn giao PR sạch.**
+> **Gõ 1 từ (`bug` · `task` · `epic` · `pr` · `qa`) + link → Phase 0 Read-Only soi code & chốt Q&A → OpenSpec `validate --strict` → Code & 4 Adversarial Rules → Playwright Visual Verify trên môi trường thật → Ship PR & Usage Log.**
 
-Bộ công cụ đóng gói gọn trên **1 stack duy nhất (Node.js 20+ ESM)** — gồm **CLI thống nhất**, **Giao diện Web điều khiển local (`127.0.0.1:4310`)**, **Bộ quy tắc AI (Skill + Global Rule)** và **OpenSpec (`@fission-ai/openspec`)** — giúp lập trình viên không phải lặp lại prompt dài, chặn hiểu sai yêu cầu ngay từ đầu và bàn giao Pull Request kèm bằng chứng kiểm thử trực quan trên môi trường thật.
+Bộ công cụ viết bằng **TypeScript strict + Yarn** (Node.js 20+ ESM) — gồm **Unified CLI**, **Local Control Console (`127.0.0.1:4310`)**, **AI Skill + Global Trigger Rule** và **OpenSpec (`@fission-ai/openspec`)** — giúp dev triệt tiêu thao tác lặp, chặn code sai requirement ngay từ đầu và bàn giao PR kèm bằng chứng chạy thật cho PM/QA.
 
 ---
 
-## 1. Giải quyết bài toán thực tế gì?
+## 1. Giải quyết bài toán gì cho Dev / PM / QA?
 
-| Nỗi đau hằng ngày của Dev / PM / QA | Cơ chế xử lý trong quy trình này | Giá trị nhận được |
+| Vấn đề thực tế hằng ngày | Giải pháp trong workflow | Hiệu quả mang lại |
 | :--- | :--- | :--- |
-| Yêu cầu mơ hồ, lao vào code rồi đập đi làm lại | **Phase 0 bắt buộc (Strict Read-Only):** tự kéo ticket Backlog/PR, đối chiếu mã nguồn thật và dừng xuất bảng Q&A (Option A/B + đề xuất mặc định) | Chặn lệch yêu cầu **trước khi viết dòng code đầu tiên** |
-| Có hàng trăm bug/task/epic, mỗi lần phải gõ prompt dài | **5 lệnh rút gọn 1 từ** (`bug`, `task`, `epic`, `pr`, `qa`) cài qua Global Rule | Chỉ cần gõ `bug <link>` hoặc `pr <link>` là chạy trọn luồng |
-| Lặp 7–10 vòng sửa theo bot review hoặc để lọt lỗi biên | Phân loại **`FIX` vs `REFUTE`** có dẫn chứng `file:line` + **4 Luật tự phản biện** trước khi đẩy code | Giảm vòng lặp review, khóa cứng bug bằng property test |
-| Reviewer / PM / QA mở PR giao diện không thấy bằng chứng | **Playwright Visual Verify** trên môi trường thật: tự quay **video có con trỏ + phụ đề**, chụp **ảnh khoanh đỏ `[AC-x] ✓`** và xuất **`network-proof.json`** | PM & QA kiểm chứng bằng mắt trong 30 giây, **cấm dùng HTML giả** |
-| Sợ cài OpenSpec làm ảnh hưởng repo chung của cả team | Lệnh **`openspec init-local`** tạo `openspec/` với `--tools none` và ẩn riêng trong `.git/info/exclude` | Dùng kín ở máy cá nhân, **0% đụng `.gitignore`, 0% ảnh hưởng team** |
+| Ticket/AC mơ hồ, lao vào code rồi đập đi làm lại | **Phase 0 bắt buộc (Strict Read-Only):** tự fetch Backlog ticket / PR, đối chiếu codebase thật và dừng xuất bảng Q&A (Option A/B + default) | Chặn lệch requirement **trước khi sửa 1 dòng code** |
+| Hàng trăm bug/task/epic, mỗi lần phải gõ prompt dài | **5 shorthand triggers 1 từ** (`bug`, `task`, `epic`, `pr`, `qa`) cài qua Global Rule | Chỉ gõ `bug <link>` hoặc `pr <link>` là chạy trọn flow |
+| Lặp 7–10 vòng sửa bot review hoặc lọt edge case | Triage **`FIX` vs `REFUTE`** kèm `file:line` + **4 Adversarial Review Rules** trước Checkpoint 2 | Cắt vòng lặp review, khóa bug bằng property test |
+| PR Frontend thiếu bằng chứng, PM/QA phải pull về test lại | **Playwright Visual Verify** trên môi trường thật: quay **video có cursor + subtitle**, chụp **ảnh DOM-box `[AC-x] ✓`** và xuất **`network-proof.json`** | PM/QA duyệt trực quan trong 30 giây, **cấm mock HTML** |
+| Muốn dùng OpenSpec nhưng sợ làm bẩn repo chung của team | Tự động chạy **`openspec init-local`** (`--tools none` + ẩn trong `.git/info/exclude`) | Dùng kín ở local, **0% đụng `.gitignore`, 0% ảnh hưởng team** |
 
 ---
 
-## 2. Nguyên luồng hoạt động (6 giai đoạn + 3 điểm dừng duyệt)
+## 2. End-to-End Flow (Phase 0 + 5 Steps + 2 Checkpoints)
 
 ```mermaid
 flowchart LR
-    IN["Gõ 1 từ + Link<br/>bug · task · epic · pr · qa"] --> P0["Phase 0 (Read-Only)<br/>Kéo Ticket/PR + Soi code thật<br/>+ Rà soát Q&A"]
-    P0 -->|Còn điểm mơ hồ| QA["🛑 Dừng Q&A Gate<br/>Xuất bảng Option A/B + Đề xuất"]
-    QA -->|Chốt phương án| S1
-    P0 -->|Rõ 100%| S1["Bước 1: Khóa đặc tả<br/>OpenSpec propose & validate --strict<br/>(hoặc Root cause / FIX vs REFUTE)"]
-    S1 --> CP1{"🛑 Điểm dừng 1<br/>Dev duyệt Plan / Spec"}
-    CP1 --> S2["Bước 2: Code / Fix<br/>Đúng phạm vi + Test tái hiện"]
-    S2 --> S3["Bước 3: Cổng kiểm chứng<br/>4 Luật phản biện + Video/Ảnh AC thật<br/>+ Security Scan"]
-    S3 --> CP2{"🛑 Điểm dừng 2<br/>Dev duyệt Video & AC Board"}
-    CP2 --> S4["Bước 4: Push PR, Reply<br/>& OpenSpec Archive"]
-    S4 --> S5["Bước 5: Tự ghi Log KPI<br/>(~/.pr-delivery-usage-log.md)"]
+    IN["Gõ 1 từ + Link<br/>bug · task · epic · pr · qa"] --> P0["Phase 0 (Strict Read-Only)<br/>Fetch Ticket/PR + Audit codebase<br/>+ Q&A Clarity Gate"]
+    P0 -->|Còn mơ hồ| QA["🛑 Hard Stop: Q&A Table<br/>Option A/B + Recommended Default"]
+    QA -->|Chốt Q&A| S1
+    P0 -->|Clear| S1["Step 1: OpenSpec & Triage<br/>init-local + validate --strict<br/>(hoặc Root cause / FIX vs REFUTE)"]
+    S1 --> CP1{"🛑 Checkpoint 1<br/>Dev duyệt Spec / Plan"}
+    CP1 --> S2["Step 2: Apply / Fix<br/>Scoped Diff + Repro Test"]
+    S2 --> S3["Step 3: Verify Gate<br/>4 Adversarial Rules + Real-Env Video/AC<br/>+ Security Scan"]
+    S3 --> CP2{"🛑 Checkpoint 2<br/>Dev duyệt Video & AC Board"}
+    CP2 --> S4["Step 4: Ship PR, Reply<br/>& OpenSpec Archive"]
+    S4 --> S5["Step 5: Auto Usage Log<br/>(~/.pr-delivery-usage-log.md)"]
 ```
 
-### 4 Luật tự phản biện bắt buộc trước Điểm dừng 2 (`rules/adversarial-review-rules.md`)
-1. **Luật 1 — Nhanh gấp 100 lần:** Soi N+1 query, vòng lặp `O(n²)`, gọi API hoặc render giao diện thừa trong diff.
-2. **Luật 2 — Xóa một nửa code thừa:** Cắt biến/hàm chết, bỏ lớp bọc rườm rà không phục vụ AC nào.
-3. **Luật 3 — Biến mọi bug thành Property Test:** Mọi lỗi được sửa đều phải có test tái hiện **FAIL trước → PASS sau** và mở rộng sang kiểm thử nhiều tổ hợp biên.
-4. **Luật 4 — Tìm bất biến ngầm & săn phản ví dụ:** Liệt kê 2–5 bất biến bắt buộc đúng (`null`, `0`, `-1`, `max`, trùng lặp, đồng bộ enum FE↔BE) và chặn ngay nếu tìm thấy phản ví dụ phá vỡ logic.
+### 4 Adversarial Self-Review Rules bắt buộc trước Checkpoint 2 (`rules/adversarial-review-rules.md`)
+1. **Rule 1 — Make This 100x Faster:** Soi N+1 query, vòng lặp `O(n²)`, redundant fetch/re-render trên hot path của diff.
+2. **Rule 2 — Delete Half:** Cắt dead code, helper trùng lặp, wrapper thừa không phục vụ AC nào.
+3. **Rule 3 — Turn Every Bug Into a Property Test:** Mọi bug fix phải có test tái hiện **FAIL trước → PASS sau** và mở rộng kiểm thử nhiều tổ hợp biên/ngẫu nhiên.
+4. **Rule 4 — Find Implicit Invariants & Hunt Counterexamples:** Liệt kê 2–5 invariant bắt buộc đúng (`null`, `0`, `-1`, `max`, race condition, đồng bộ enum FE↔BE) và chặn ship nếu tìm ra counterexample.
 
-### 5 lệnh rút gọn hằng ngày (sau khi chạy `./install.sh`)
+### 5 lệnh ngắn hằng ngày (tự kích hoạt sau `./install.sh`)
 
-| Bạn chỉ gõ đúng từng này | Hệ thống tự động chạy |
+| Bạn chỉ gõ đúng từng này | Workflow tự động chạy |
 | :--- | :--- |
-| **`bug <Backlog_URL \| KEY>`** | Phase 0 (Read-Only + Q&A) → Tìm root cause + test tái hiện → Fix → 4 Luật + Visual Verify thật → Điểm dừng 2 → Ship PR |
-| **`task <Backlog_URL \| KEY>`** | Phase 0 → **OpenSpec `propose` + `validate --strict`** → Apply `tasks.md` → 4 Luật + Visual Verify → Ship & **OpenSpec `archive`** |
-| **`epic <Backlog_URL \| KEY>`** | Phase 0 → Tách Waves / các OpenSpec change độc lập → Từng PR nhỏ → 1 Video E2E tổng nghiệm thu |
-| **`pr <GitHub_PR_URL>`** | Phase 0 → `intake` GraphQL → Cô lập xử lý Conflict (nếu có) / Bảng `FIX vs REFUTE` → Fix + Verify → Push & Reply threads |
-| **`qa <Backlog_URL \| PR_URL>`** | Chạy **duy nhất Phase 0 (Strict Read-Only)**: đối chiếu code thật, xuất bảng Q&A gửi PM/PO/QA rồi dừng hẳn |
+| **`bug <Backlog_URL \| KEY>`** | Phase 0 (Read-Only + Q&A) → Root cause + failing repro test → Fix → 4 Rules + Visual Verify → Checkpoint 2 → Ship PR |
+| **`task <Backlog_URL \| KEY>`** | Phase 0 → **OpenSpec** (`init-local` → `propose` → `validate --strict`) → Apply `tasks.md` → 4 Rules + Visual Verify → Ship & `archive` |
+| **`epic <Backlog_URL \| KEY>`** | Phase 0 → Tách Waves / OpenSpec changes độc lập → Từng PR nhỏ → 1 E2E demo video tổng |
+| **`pr <GitHub_PR_URL>`** | Phase 0 → `intake` GraphQL → Cô lập Conflict (nếu có) / Bảng `FIX vs REFUTE` → Fix + Verify → Push & Reply threads |
+| **`qa <Backlog_URL \| PR_URL>`** | Chạy **duy nhất Phase 0 (Strict Read-Only)**: đối chiếu codebase thật, xuất bảng Q&A gửi PM/PO/QA rồi dừng hẳn |
 
 ---
 
-## 3. Giao diện & Bằng chứng thực tế
+## 3. Giao diện & Visual Evidence thực tế
 
-### Giao diện điều khiển Local (`http://127.0.0.1:4310`) — Chạy tác vụ, OpenSpec & Live Log theo Milestone
+### Local Control Console (`http://127.0.0.1:4310`) — Live Runner, OpenSpec & Milestone Stepper
 ![Local Control Console — Live Runner & Milestone Stepper](docs/assets/console-runner.png)
 
-### Bảng duyệt Bằng chứng trực quan — Video có con trỏ + Phụ đề + Thẻ AC nhảy giây & Network Proof
+### Visual Evidence Board — Video có Cursor + Subtitle + AC Cards nhảy giây & Network Proof
 ![Visual Evidence Output Viewer](docs/assets/console-evidence.png)
 
-### Mẫu ảnh tự động khoanh vùng `[AC-1] ✓` trực tiếp trên giao diện thật
+### Mẫu ảnh tự động đóng khung `[AC-1] ✓` trực tiếp trên UI thật
 ![Auto DOM-Boxed AC Evidence Screenshot](docs/assets/visual-verify-ac.png)
 
-### Cấu hình Môi trường Realtime (4 ô cốt lõi + Backlog API Key lưu `0600` ngoài Git)
+### Realtime Env Settings (4 ô cốt lõi + Backlog API Key lưu `0600` ngoài Git, che mask)
 ![Realtime Environment & Project Profiles](docs/assets/console-env.png)
 
 ---
 
-## 4. Cài đặt & Chạy thử trong 3 bước
+## 4. Cài đặt (1 lần ở folder tổng) & Bắt đầu dùng ngay
 
-**Yêu cầu:** Node.js 20+, `git`, `gh` CLI (đã đăng nhập GitHub nếu dùng lệnh `intake`).
+**Yêu cầu:** Node.js `>= 20`, Yarn `1.x` (hoặc Corepack), `git`, `gh` CLI (đã `gh auth login`).
 
 ```bash
-# Bước 1: Tải repo và cài dependency (chỉ playwright-core & @fission-ai/openspec)
+# Bước 1: Clone 1 lần vào folder tổng chứa các project (ví dụ ~/workspace/)
 git clone https://github.com/1004nguyendung/ai-pr-delivery-workflow.git
 cd ai-pr-delivery-workflow
-npm install && npm run setup:video
+yarn install && yarn setup:video
 
-# Bước 2: Cài AI Skill & Global Rule vào Antigravity CLI / Claude Code (tự backup an toàn)
+# Bước 2: Link AI Skill & Global Trigger Rule vào Antigravity CLI / Claude Code (tự backup an toàn)
 ./install.sh && ./install.sh --check
 
-# Bước 3: Mở giao diện Web điều khiển local (hoặc chạy tự kiểm thử toàn bộ)
-npm run console        # Mở http://127.0.0.1:4310
-# npm test && npm run demo
+# Bước 3: Kiểm tra typecheck + 13 tests + security scan
+yarn typecheck && yarn test && yarn security
 ```
 
-> **OpenSpec là dependency bắt buộc (tự động khởi tạo kín cho từng repo):**
-> Khi bạn chạy `task` hoặc `epic` lần đầu trên bất kỳ repo dự án nào chưa có `openspec/`, quy trình **tự động chạy** `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + ẩn riêng `openspec/` vào `.git/info/exclude`) — vừa bắt buộc giữ chuẩn đặc tả OpenSpec, vừa **không sửa `.gitignore` và không ảnh hưởng team**. Bạn cũng có thể chạy trước bằng tay nếu muốn.
+### Sau khi chạy `./install.sh` xong thì làm gì tiếp?
+1. **Bật Local Console để cấu hình 1 lần:**
+   ```bash
+   yarn console   # Mở http://127.0.0.1:4310 -> tab Realtime Env điền FE URL, BE URL & Backlog API Key -> bấm Save & Ping FE/BE
+   ```
+2. *(Nếu app cần login khi quay Visual Verify)* Lưu session 1 lần:
+   ```bash
+   node bin/pr-delivery.mjs auth-save --url http://localhost:5173/auth/login --out /tmp/app.auth.json
+   ```
+3. **Vào việc thật trên bất kỳ repo project nào** (`frontend-repo`, `backend-repo`, ...): mở chat AI mới và gõ thẳng **`bug <Backlog_URL>`**, **`task <Backlog_URL>`**, **`pr <GitHub_PR_URL>`** hoặc **`qa <Backlog_URL>`**.
+
+> **OpenSpec là dependency bắt buộc (auto-bootstrap kín cho từng repo):**
+> Khi chạy `task` hoặc `epic` lần đầu trên một repo chưa có `openspec/`, workflow tự chạy `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + tự thêm `openspec/` vào `.git/info/exclude`) — đảm bảo giữ chuẩn OpenSpec mà **không sửa `.gitignore` và không ảnh hưởng team**.
 
 ---
 
-## 5. Bảng lệnh CLI thống nhất (`bin/pr-delivery.mjs`)
+## 5. Bảng lệnh CLI (`bin/pr-delivery.mjs`) & Scripts
 
 | Mục đích | Lệnh chạy |
 | :--- | :--- |
-| Mở giao diện Web điều khiển local | `npm run console` *(hoặc `node bin/pr-delivery.mjs console`)* |
-| Kéo nội dung ticket & comment từ Backlog | `node bin/pr-delivery.mjs ticket <BACKLOG_URL \| ISSUE_KEY>` |
-| Kiểm tra PR GitHub (GraphQL `reviewThreads` + CI) | `node bin/pr-delivery.mjs intake <PR_URL> --strict` |
-| Quản lý OpenSpec (`init-local` / `list` / `validate` / `scaffold`) | `node bin/pr-delivery.mjs openspec <init-local\|list\|validate\|scaffold> [changeId]` |
-| Lưu phiên đăng nhập 1 lần cho trang cần login | `node bin/pr-delivery.mjs auth-save --url https://<domain>/login --out /tmp/dev.auth.json` |
-| Quay video + chụp ảnh đóng khung `[AC-x]` trên app thật | `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <mode> --require-api-calls ...` |
-| Quét lộ secret / API key / `.env` trước khi commit | `node bin/pr-delivery.mjs security --staged .` |
-| Xem thống kê KPI thời gian tiết kiệm & tỷ lệ pass | `node bin/pr-delivery.mjs log --summary` |
-| Chạy toàn bộ 13 bộ test tự động | `npm test` |
+| Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
+| Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
+| Chạy toàn bộ 13 bộ test tự động | `yarn test` |
+| Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
+| Fetch ticket & comments từ Backlog API | `node bin/pr-delivery.mjs ticket <BACKLOG_URL \| ISSUE_KEY>` |
+| Audit GitHub PR (GraphQL `reviewThreads` + CI gates) | `node bin/pr-delivery.mjs intake <PR_URL> --strict` |
+| OpenSpec (`init-local` / `list` / `validate` / `scaffold`) | `node bin/pr-delivery.mjs openspec <init-local\|list\|validate\|scaffold> [changeId]` |
+| Quay Visual Verify (video + ảnh `[AC-x]` + `network-proof.json`) | `node bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <mode> --require-api-calls ...` |
+| Security scan chặn secret / `.env` trước khi commit | `node bin/pr-delivery.mjs security --staged .` |
+| Xem tổng hợp KPI từ Usage Log | `node bin/pr-delivery.mjs log --summary` |
 
 ### 3 chế độ môi trường thật bắt buộc (`--env-mode`)
-1. **`deployed`**: Trỏ thẳng vào domain đã deploy (`--url https://<domain>`).
-2. **`fe-local-be-dev`**: Chỉ sửa Frontend (BE đã lên Dev) → chạy FE local đúng port trỏ API về BE Dev (`--fe-url http://localhost:5173 --be-url https://<dev-api>`).
-3. **`fullstack-local`**: Sửa song song cả FE và BE → chạy **cả FE local và BE local đúng port** (`--fe-url http://localhost:5173 --be-url http://localhost:8080`); hệ thống **chặn cứng** nếu FE gọi nhầm sang server khác (tự loại trừ CDN icon/analytics bên thứ 3).
+1. **`deployed`**: Truy cập trực tiếp domain đã deploy (`--url https://<domain>`).
+2. **`fe-local-be-dev`**: Chỉ sửa FE (hoặc BE đã lên Dev) → chạy FE local đúng port trỏ API về BE Dev (`--fe-url http://localhost:5173 --be-url https://<dev-api>`).
+3. **`fullstack-local`**: Sửa song song FE + BE → chạy **cả FE local và BE local đúng port** (`--fe-url http://localhost:5173 --be-url http://localhost:8080`); chặn cứng nếu FE gọi nhầm server khác (tự loại trừ CDN icon/analytics bên thứ 3).
 
 ---
 
@@ -118,17 +129,18 @@ npm run console        # Mở http://127.0.0.1:4310
 
 ```text
 ai-pr-delivery-workflow/
-├── bin/pr-delivery.mjs         # 1 điểm vào CLI duy nhất
-├── src/                        # 100% Node.js ESM (ticket-intake, pr-intake, openspec-bridge,
-│   └── console/                #   env-orchestrator, visual-driver, security-scan, Web Console)
-├── openspec/                   # Không gian OpenSpec chuẩn (@fission-ai/openspec)
-├── skills/pr-delivery/SKILL.md # AI Skill kích hoạt quy trình 6 bước
-├── rules/                      # 5 file quy tắc (gồm 4 luật phản biện + global-triggers + CHANGELOG)
-├── prompts/                    # 5 mẫu prompt chuẩn theo từng bước
-├── docs/                       # Sơ đồ Mermaid, Danh mục tự động hóa 9/10 & ảnh thực tế
-├── examples/                   # OpenSpec mẫu & demo sandbox tách biệt hoàn toàn khỏi CLI
-└── tests/all.test.mjs          # 13 bộ unit & property tests chạy qua GitHub Actions CI
+├── bin/pr-delivery.mjs         # Thin CLI entrypoint -> dist/src/cli.js
+├── src/                        # 100% strict TypeScript (cli, ticket-intake, pr-intake,
+│   └── console/                #   openspec-bridge, env-orchestrator, visual-driver, Web Console)
+├── openspec/                   # Real OpenSpec workspace (@fission-ai/openspec)
+├── skills/pr-delivery/SKILL.md # AI Skill (Phase 0 + 5 Steps + 2 Checkpoints)
+├── rules/                      # 5 rule files (4 Adversarial Rules, global-triggers, CHANGELOG)
+├── prompts/                    # 5 prompt templates theo từng bước
+├── docs/                       # Mermaid diagram, Automation Catalog (9/10) & screenshots
+├── examples/                   # OpenSpec sample & isolated full-stack demo sandbox
+├── tests/all.test.ts           # 13 typed unit & property-based tests (GitHub Actions CI)
+└── tsconfig.json / yarn.lock   # Strict TypeScript config & deterministic Yarn lockfile
 ```
 
-- **Bảo mật mặc định:** Không lưu secret hay config cá nhân vào Git (`~/.pr-delivery-config.json` quyền `0600`, `*.auth.json` bị gitignore); API key Backlog được **che ẩn hoàn toàn** khỏi phản hồi `GET /api/config`; Web Console chỉ bind `127.0.0.1` với lớp bảo vệ **Host / Origin / Sec-Fetch-Site** chống CSRF & DNS rebinding; `network-proof.json` tự xóa sạch token trên query string.
-- **Tài liệu chi tiết:** [Sơ đồ luồng & 4 nhánh ngoại lệ](docs/workflow-diagram.md) · [Danh mục tự động hóa 9/10 đầu việc](docs/automation-catalog.md) · [Lịch sử cập nhật quy tắc](rules/CHANGELOG.md).
+- **Security by default:** Không lưu secret/config cá nhân vào Git (`~/.pr-delivery-config.json` mode `0600`, `*.auth.json` gitignored); Backlog API key được **redact hoàn toàn** khỏi `GET /api/config`; Web Console chỉ bind `127.0.0.1` với **Host / Origin / Sec-Fetch-Site guard** chống CSRF & DNS rebinding; `network-proof.json` tự strip query string.
+- **Tài liệu chi tiết:** [Workflow Diagram & 4 Exception Branches](docs/workflow-diagram.md) · [Automation Catalog (9/10)](docs/automation-catalog.md) · [Rules Changelog](rules/CHANGELOG.md).

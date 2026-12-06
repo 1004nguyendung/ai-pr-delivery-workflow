@@ -7,13 +7,15 @@
  *   3. `fullstack-local` — BOTH Frontend local AND Backend local running on explicit ports
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import http from "node:http";
 import https from "node:https";
 
-export const VALID_ENV_MODES = ["deployed", "fe-local-be-dev", "fullstack-local"];
+export type EnvMode = "deployed" | "fe-local-be-dev" | "fullstack-local";
 
-export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS = [
+export const VALID_ENV_MODES: readonly EnvMode[] = ["deployed", "fe-local-be-dev", "fullstack-local"];
+
+export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS: readonly string[] = [
   "api.iconify.design",
   "api.simplesvg.com",
   "api.unisvg.com",
@@ -36,7 +38,59 @@ export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS = [
   "cdnjs.cloudflare.com",
 ];
 
-export function isThirdPartyTelemetryOrAsset(origin, extraIgnoredOrigins = []) {
+export interface EnvConfigInput {
+  envMode: string;
+  feUrl?: string;
+  beUrl?: string;
+  feHealthUrl?: string;
+  beHealthUrl?: string;
+  feCmd?: string;
+  feCwd?: string;
+  beCmd?: string;
+  beCwd?: string;
+}
+
+export interface ValidatedEnvConfig {
+  envMode: EnvMode;
+  feUrl: string;
+  beUrl: string;
+  expectedApiOrigin: string;
+}
+
+export interface HttpProbeResult {
+  ok: boolean;
+  status: number;
+  error: string | null;
+}
+
+export interface NetworkLogEntry {
+  method: string;
+  origin: string;
+  pathname: string;
+  resourceType?: string;
+  isApi: boolean;
+  status: number;
+}
+
+export interface NetworkAuditOptions {
+  envMode: EnvMode | string;
+  expectedApiOrigin: string | null;
+  feOrigin?: string | null;
+  requireApiCalls?: boolean;
+  ignoreOrigins?: string[];
+}
+
+export interface NetworkAuditResult {
+  totalApiCalls: number;
+  ignoredThirdPartyCount: number;
+  expectedApiOrigin: string | null;
+  wrongOriginCalls: NetworkLogEntry[];
+  serverErrors: NetworkLogEntry[];
+  missingApiCalls: boolean;
+  originValid: boolean;
+}
+
+export function isThirdPartyTelemetryOrAsset(origin: string, extraIgnoredOrigins: string[] = []): boolean {
   let host = "";
   try {
     host = new URL(origin).hostname.toLowerCase();
@@ -50,7 +104,7 @@ export function isThirdPartyTelemetryOrAsset(origin, extraIgnoredOrigins = []) {
   return DEFAULT_IGNORED_THIRD_PARTY_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
-export function isLocalUrl(rawUrl) {
+export function isLocalUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     return (
@@ -64,20 +118,28 @@ export function isLocalUrl(rawUrl) {
   }
 }
 
-export function normalizeOrigin(rawUrl) {
+export function normalizeOrigin(rawUrl: string): string {
   return new URL(rawUrl).origin;
 }
 
-export function recommendEnvMode({ feChanged, beChanged, beDeployed = false }) {
+export function recommendEnvMode({
+  feChanged,
+  beChanged,
+  beDeployed = false,
+}: {
+  feChanged: boolean;
+  beChanged: boolean;
+  beDeployed?: boolean;
+}): EnvMode {
   if (feChanged && beChanged && !beDeployed) return "fullstack-local";
   if (feChanged && (!beChanged || beDeployed)) return "fe-local-be-dev";
   return "deployed";
 }
 
-export function validateEnvConfig(cfg) {
-  const mode = cfg.envMode;
+export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
+  const mode = cfg.envMode as EnvMode;
   if (!VALID_ENV_MODES.includes(mode)) {
-    throw new Error(`Invalid --env-mode '${mode}'. Expected: ${VALID_ENV_MODES.join(", ")}.`);
+    throw new Error(`Invalid --env-mode '${cfg.envMode}'. Expected: ${VALID_ENV_MODES.join(", ")}.`);
   }
 
   if (mode === "deployed") {
@@ -127,19 +189,20 @@ export function validateEnvConfig(cfg) {
   };
 }
 
-export function probeHttp(urlStr, timeoutMs = 4000) {
+export function probeHttp(urlStr: string, timeoutMs = 4000): Promise<HttpProbeResult> {
   return new Promise((resolve) => {
-    let parsed;
+    let parsed: URL;
     try {
       parsed = new URL(urlStr);
     } catch (err) {
-      resolve({ ok: false, status: 0, error: err.message });
+      resolve({ ok: false, status: 0, error: err instanceof Error ? err.message : String(err) });
       return;
     }
     const lib = parsed.protocol === "https:" ? https : http;
     const req = lib.request(parsed, { method: "GET", timeout: timeoutMs }, (res) => {
       res.resume();
-      resolve({ ok: res.statusCode >= 200 && res.statusCode < 500, status: res.statusCode || 0, error: null });
+      const status = res.statusCode || 0;
+      resolve({ ok: status >= 200 && status < 500, status, error: null });
     });
     req.on("timeout", () => {
       req.destroy();
@@ -150,9 +213,12 @@ export function probeHttp(urlStr, timeoutMs = 4000) {
   });
 }
 
-export async function waitForUrl(urlStr, { timeoutMs = 60000, intervalMs = 600, label = "service" } = {}) {
+export async function waitForUrl(
+  urlStr: string,
+  { timeoutMs = 60000, intervalMs = 600, label = "service" } = {}
+): Promise<HttpProbeResult> {
   const deadline = Date.now() + timeoutMs;
-  let last = { ok: false, status: 0, error: "not checked" };
+  let last: HttpProbeResult = { ok: false, status: 0, error: "not checked" };
   while (Date.now() < deadline) {
     last = await probeHttp(urlStr, 3000);
     if (last.ok) return last;
@@ -162,13 +228,13 @@ export async function waitForUrl(urlStr, { timeoutMs = 60000, intervalMs = 600, 
 }
 
 export function auditNetworkOrigin(
-  networkLog,
-  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false, ignoreOrigins = [] }
-) {
-  const allowed = new Set([expectedApiOrigin, feOrigin].filter(Boolean));
+  networkLog: NetworkLogEntry[],
+  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false, ignoreOrigins = [] }: NetworkAuditOptions
+): NetworkAuditResult {
+  const allowed = new Set([expectedApiOrigin, feOrigin].filter((v): v is string => Boolean(v)));
   const rawApiCalls = networkLog.filter((e) => e.isApi);
-  const ignoredThirdPartyCalls = [];
-  const apiCalls = [];
+  const ignoredThirdPartyCalls: NetworkLogEntry[] = [];
+  const apiCalls: NetworkLogEntry[] = [];
 
   for (const call of rawApiCalls) {
     if (!allowed.has(call.origin) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
@@ -178,8 +244,8 @@ export function auditNetworkOrigin(
     }
   }
 
-  const wrongOriginCalls = [];
-  const serverErrors = [];
+  const wrongOriginCalls: NetworkLogEntry[] = [];
+  const serverErrors: NetworkLogEntry[] = [];
 
   for (const call of apiCalls) {
     if (call.status >= 500) serverErrors.push(call);
@@ -188,8 +254,6 @@ export function auditNetworkOrigin(
         wrongOriginCalls.push(call);
       }
     } else if (envMode === "fe-local-be-dev" && expectedApiOrigin) {
-      // In fe-local-be-dev, API calls must hit the configured Dev BE origin (or FE local proxy origin),
-      // NOT an unintended local backend port or unrelated remote server.
       if (!allowed.has(call.origin)) {
         wrongOriginCalls.push(call);
       }
@@ -209,15 +273,19 @@ export function auditNetworkOrigin(
 }
 
 export class EnvOrchestrator {
-  constructor(cfg) {
+  public readonly rawCfg: EnvConfigInput;
+  public readonly validated: ValidatedEnvConfig;
+  private children: Array<{ child: ChildProcess; label: string }> = [];
+
+  constructor(cfg: EnvConfigInput) {
     this.rawCfg = cfg;
     this.validated = validateEnvConfig(cfg);
-    this.children = [];
   }
 
-  _spawn(cmd, { cwd, env = {}, label }) {
-    // detached: true puts the shell and all grandchild processes (vite/gradle/java)
-    // in a dedicated process group so teardown() kills the entire tree cleanly.
+  _spawn(
+    cmd: string,
+    { cwd, env = {}, label }: { cwd?: string; env?: Record<string, string>; label: string }
+  ): ChildProcess {
     const child = spawn(cmd, {
       cwd: cwd || process.cwd(),
       env: { ...process.env, ...env },
@@ -225,7 +293,7 @@ export class EnvOrchestrator {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    child.stderr.on("data", (c) => {
+    child.stderr?.on("data", (c: Buffer) => {
       const txt = c.toString().trim();
       if (txt) process.stderr.write(`[${label}] ${txt}\n`);
     });
@@ -233,7 +301,7 @@ export class EnvOrchestrator {
     return child;
   }
 
-  async prepare() {
+  async prepare(): Promise<ValidatedEnvConfig> {
     const { envMode, feUrl, beUrl } = this.validated;
     const beHealth = this.rawCfg.beHealthUrl || beUrl;
     const feHealth = this.rawCfg.feHealthUrl || feUrl;
@@ -291,12 +359,11 @@ export class EnvOrchestrator {
     return this.validated;
   }
 
-  async teardown() {
+  async teardown(): Promise<void> {
     for (const { child, label } of this.children.reverse()) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
       try {
         if (process.platform !== "win32" && child.pid) {
-          // Kill the entire process group (-pid) so child servers (vite/java/node) never leak ports
           process.kill(-child.pid, "SIGTERM");
         } else {
           child.kill("SIGTERM");

@@ -4,20 +4,28 @@
  */
 
 import fs from "node:fs";
-import http from "node:http";
+import http, { type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { probeHttp } from "../env-orchestrator.mjs";
-import { listOpenSpecChanges } from "../openspec-bridge.mjs";
-import { parseUsageLog } from "../usage-log.mjs";
-import { defaultConfigPath, getActiveProfile, loadConfig, redactConfigForClient, saveConfig } from "./config-store.mjs";
-import { JobRunner } from "./runner.mjs";
+import { probeHttp } from "../env-orchestrator.js";
+import { listOpenSpecChanges } from "../openspec-bridge.js";
+import { parseUsageLog } from "../usage-log.js";
+import {
+  defaultConfigPath,
+  getActiveProfile,
+  loadConfig,
+  redactConfigForClient,
+  saveConfig,
+  type DeliveryConfig,
+} from "./config-store.js";
+import { JobRunner } from "./runner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..", "..");
-const PUBLIC_DIR = path.join(__dirname, "public");
+// Compiled location is dist/src/console/server.js -> 3 levels up is repository root
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const PUBLIC_DIR = path.join(REPO_ROOT, "src", "console", "public");
 
-const MIME_TYPES = {
+const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -33,7 +41,10 @@ const MIME_TYPES = {
 
 const ALLOWED_LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-export function isAllowedLocalRequest(headers, method = "GET") {
+export function isAllowedLocalRequest(
+  headers: IncomingHttpHeaders | Record<string, string | undefined>,
+  method = "GET"
+): { ok: boolean; reason: string | null } {
   const hostHeader = String(headers?.host || "").trim();
   if (hostHeader) {
     try {
@@ -59,21 +70,21 @@ export function isAllowedLocalRequest(headers, method = "GET") {
   return { ok: true, reason: null };
 }
 
-function sendJson(res, status, data) {
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(data));
 }
 
-async function readJsonBody(req, maxBytes = 256 * 1024) {
+async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage, maxBytes = 256 * 1024): Promise<T> {
   let raw = "";
   for await (const chunk of req) {
     raw += chunk.toString("utf-8");
     if (raw.length > maxBytes) throw new Error("Request body too large");
   }
-  return raw ? JSON.parse(raw) : {};
+  return (raw ? JSON.parse(raw) : {}) as T;
 }
 
-export function listEvidenceRuns(evidenceRoot) {
+export function listEvidenceRuns(evidenceRoot: string) {
   if (!fs.existsSync(evidenceRoot)) return [];
   return fs
     .readdirSync(evidenceRoot, { withFileTypes: true })
@@ -81,16 +92,24 @@ export function listEvidenceRuns(evidenceRoot) {
     .map((d) => {
       const dir = path.join(evidenceRoot, d.name);
       const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
-      const readOpt = (f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
-      let networkProof = null;
+      const readOpt = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
+      let networkProof: unknown = null;
       const npRaw = readOpt("network-proof.json");
       if (npRaw) {
-        try { networkProof = JSON.parse(npRaw); } catch { networkProof = null; }
+        try {
+          networkProof = JSON.parse(npRaw);
+        } catch {
+          networkProof = null;
+        }
       }
-      let meta = null;
+      let meta: unknown = null;
       const metaRaw = readOpt("evidence-meta.json");
       if (metaRaw) {
-        try { meta = JSON.parse(metaRaw); } catch { meta = null; }
+        try {
+          meta = JSON.parse(metaRaw);
+        } catch {
+          meta = null;
+        }
       }
       return {
         runId: d.name,
@@ -106,7 +125,11 @@ export function listEvidenceRuns(evidenceRoot) {
     .slice(0, 30);
 }
 
-export function resolveSafeEvidenceFile(evidenceRoot, runId, fileName) {
+export function resolveSafeEvidenceFile(
+  evidenceRoot: string,
+  runId: string | null,
+  fileName: string | null
+): string | null {
   if (!runId || !fileName) return null;
   if ([runId, fileName].some((s) => s.includes("..") || s.includes("/") || s.includes("\\"))) return null;
   const rootAbs = path.resolve(evidenceRoot);
@@ -116,26 +139,38 @@ export function resolveSafeEvidenceFile(evidenceRoot, runId, fileName) {
   return candidate;
 }
 
-export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot = REPO_ROOT } = {}) {
+export function createConsoleServer({
+  configPath = defaultConfigPath(),
+  repoRoot = REPO_ROOT,
+}: {
+  configPath?: string;
+  repoRoot?: string;
+} = {}): { server: Server; runner: JobRunner } {
   const runner = new JobRunner({ repoRoot });
 
   const server = http.createServer(async (req, res) => {
     try {
-      const guard = isAllowedLocalRequest(req.headers, req.method);
+      const guard = isAllowedLocalRequest(req.headers, req.method || "GET");
       if (!guard.ok) return sendJson(res, 403, { error: guard.reason });
 
-      const url = new URL(req.url, "http://127.0.0.1");
+      const url = new URL(req.url || "/", "http://127.0.0.1");
       const { pathname } = url;
 
       if (req.method === "GET" && pathname === "/api/config") {
         return sendJson(res, 200, { config: redactConfigForClient(loadConfig(configPath)), configPath });
       }
       if (req.method === "PUT" && pathname === "/api/config") {
-        const saved = saveConfig(await readJsonBody(req), configPath);
+        const saved = saveConfig(await readJsonBody<Partial<DeliveryConfig>>(req), configPath);
         return sendJson(res, 200, { config: redactConfigForClient(saved), configPath });
       }
       if (req.method === "POST" && pathname === "/api/health-check") {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody<{
+          profileId?: string;
+          feHealthUrl?: string;
+          beHealthUrl?: string;
+          feUrl?: string;
+          beUrl?: string;
+        }>(req);
         const cfg = loadConfig(configPath);
         const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
         const feUrl = body.feHealthUrl || profile.feHealthUrl || body.feUrl || profile.feUrl;
@@ -144,7 +179,11 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
           feUrl ? probeHttp(feUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
           beUrl ? probeHttp(beUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
         ]);
-        return sendJson(res, 200, { checkedAt: new Date().toISOString(), fe: { url: feUrl, ...fe }, be: { url: beUrl, ...be } });
+        return sendJson(res, 200, {
+          checkedAt: new Date().toISOString(),
+          fe: { url: feUrl, ...fe },
+          be: { url: beUrl, ...be },
+        });
       }
 
       if (req.method === "GET" && pathname === "/api/openspec") {
@@ -159,7 +198,7 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
         return sendJson(res, 200, { jobs: runner.listJobs() });
       }
       if (req.method === "POST" && pathname === "/api/jobs/run") {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody<{ action: string; params?: Record<string, unknown>; profileId?: string }>(req);
         const cfg = loadConfig(configPath);
         const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
         const job = runner.startJob(body.action, body.params || {}, cfg, profile);
@@ -183,10 +222,16 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
           Connection: "keep-alive",
         });
         res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
-        if (snapshot.status !== "running") { res.end(); return; }
+        if (snapshot.status !== "running") {
+          res.end();
+          return;
+        }
         const unsub = runner.subscribe(jobId, ({ event, payload }) => {
           res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
-          if (event === "done") { unsub(); res.end(); }
+          if (event === "done") {
+            unsub();
+            res.end();
+          }
         });
         req.on("close", () => unsub());
         return;
@@ -198,7 +243,11 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
       }
       if (req.method === "GET" && pathname === "/api/evidence-file") {
         const cfg = loadConfig(configPath);
-        const filePath = resolveSafeEvidenceFile(cfg.evidenceRoot, url.searchParams.get("run"), url.searchParams.get("file"));
+        const filePath = resolveSafeEvidenceFile(
+          cfg.evidenceRoot,
+          url.searchParams.get("run"),
+          url.searchParams.get("file")
+        );
         if (!filePath) return sendJson(res, 404, { error: "Evidence file not found" });
         const ext = path.extname(filePath).toLowerCase();
         const mime = MIME_TYPES[ext] || "application/octet-stream";
@@ -228,7 +277,12 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
         const cfg = loadConfig(configPath);
         const exists = fs.existsSync(cfg.usageLogFile);
         const parsed = parseUsageLog(exists ? fs.readFileSync(cfg.usageLogFile, "utf-8") : "");
-        return sendJson(res, 200, { logFile: cfg.usageLogFile, exists, rows: [...parsed.rows].reverse(), summary: parsed.summary });
+        return sendJson(res, 200, {
+          logFile: cfg.usageLogFile,
+          exists,
+          rows: [...parsed.rows].reverse(),
+          summary: parsed.summary,
+        });
       }
 
       if (req.method === "GET") {
@@ -239,7 +293,10 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
         }
         if (fs.existsSync(assetPath) && fs.statSync(assetPath).isFile()) {
           const ext = path.extname(assetPath).toLowerCase();
-          res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream", "Cache-Control": "no-cache" });
+          res.writeHead(200, {
+            "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+            "Cache-Control": "no-cache",
+          });
           fs.createReadStream(assetPath).pipe(res);
           return;
         }
@@ -247,14 +304,14 @@ export function createConsoleServer({ configPath = defaultConfigPath(), repoRoot
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      sendJson(res, 400, { error: err.message || String(err) });
+      sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
     }
   });
 
   return { server, runner };
 }
 
-export function startConsoleServer(port = 4310) {
+export function startConsoleServer(port = 4310): Server {
   const { server } = createConsoleServer();
   server.listen(port, "127.0.0.1", () => {
     console.log(`[OK] AI PR Delivery Local Control Console running at http://127.0.0.1:${port}`);

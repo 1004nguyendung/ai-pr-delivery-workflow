@@ -1,9 +1,10 @@
 {
   "name": "ai-pr-delivery-workflow",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
-  "description": "Unified Node.js CLI, AI Skill & Local Control Console for end-to-end PR triage, adversarial review, OpenSpec visual verification, and AC evidence delivery.",
+  "packageManager": "yarn@1.22.22",
+  "description": "Strict TypeScript CLI, AI Skill & Local Control Console for end-to-end Ticket-to-PR delivery, OpenSpec validation, 4 Adversarial Review Rules, and real-environment visual verification.",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -11,14 +12,21 @@
     "pr-delivery": "./bin/pr-delivery.mjs"
   },
   "scripts": {
-    "setup:video": "npx playwright-core install ffmpeg",
-    "console": "node bin/pr-delivery.mjs console",
-    "demo": "node examples/demo-sandbox.mjs",
-    "security": "node bin/pr-delivery.mjs security .",
-    "test": "node --test tests/all.test.mjs"
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepare": "yarn build",
+    "setup:video": "yarn playwright-core install ffmpeg",
+    "console": "yarn build && node bin/pr-delivery.mjs console",
+    "demo": "yarn build && node examples/demo-sandbox.mjs",
+    "security": "yarn build && node bin/pr-delivery.mjs security .",
+    "test": "yarn build && node --test dist/tests/all.test.js"
   },
   "dependencies": {
     "@fission-ai/openspec": "^2.3.0",
     "playwright-core": "^1.52.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.0"
   }
 }

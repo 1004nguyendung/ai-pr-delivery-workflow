@@ -1,29 +1,55 @@
 /**
  * Unified Test Suite (Unit + Property-Based Invariants + Security + Live HTTP/SSE).
- * Run with: npm test  (pure Node.js built-in test runner, zero extra test deps)
+ * Strictly typed TypeScript compiled via `yarn build` and run with `node --test dist/tests/all.test.js`.
  */
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { loadConfig, redactConfigForClient, saveConfig, validateAndNormalizeConfig } from "../src/console/config-store.mjs";
-import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.mjs";
-import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.mjs";
-import { initOpenSpecLocal, listOpenSpecChanges, scaffoldFromOpenSpecChange, validateOpenSpec } from "../src/openspec-bridge.mjs";
-import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.mjs";
-import { evaluatePrGates, extractReviewThreads, parsePrTarget, parseRepo } from "../src/pr-intake.mjs";
-import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.mjs";
-import { formatTicketMarkdown, isValidBacklogHost, parseBacklogTarget } from "../src/ticket-intake.mjs";
-import { appendUsageLog, formatLogRow, parseUsageLog, splitMarkdownRow, validateLogEntry } from "../src/usage-log.mjs";
-import { buildEvidenceTableMarkdown, buildSrt, formatSrtTime, sanitizeNetworkEntry } from "../src/visual-driver.mjs";
+import {
+  loadConfig,
+  redactConfigForClient,
+  saveConfig,
+  validateAndNormalizeConfig,
+} from "../src/console/config-store.js";
+import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.js";
+import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.js";
+import {
+  initOpenSpecLocal,
+  listOpenSpecChanges,
+  scaffoldFromOpenSpecChange,
+  validateOpenSpec,
+} from "../src/openspec-bridge.js";
+import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.js";
+import {
+  evaluatePrGates,
+  extractReviewThreads,
+  parsePrTarget,
+  parseRepo,
+  type GraphqlCheckContext,
+  type GraphqlPrPayload,
+  type GraphqlReviewThread,
+} from "../src/pr-intake.js";
+import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.js";
+import { formatTicketMarkdown, isValidBacklogHost, parseBacklogTarget } from "../src/ticket-intake.js";
+import {
+  appendUsageLog,
+  formatLogRow,
+  parseUsageLog,
+  splitMarkdownRow,
+  validateLogEntry,
+} from "../src/usage-log.js";
+import { buildEvidenceTableMarkdown, buildSrt, formatSrtTime, sanitizeNetworkEntry } from "../src/visual-driver.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..");
+// Compiled location is dist/tests/all.test.js -> 2 levels up is repository root
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CLI = path.join(REPO_ROOT, "bin", "pr-delivery.mjs");
 const SAMPLE_SPEC = path.join(REPO_ROOT, "examples", "sample-change.spec.md");
 const INSTALL_SH = path.join(REPO_ROOT, "install.sh");
@@ -35,7 +61,14 @@ function makePr({
   files = ["src/App.tsx"],
   threads = [],
   checks = [],
-} = {}) {
+}: {
+  state?: string;
+  mergeable?: string;
+  body?: string;
+  files?: string[];
+  threads?: GraphqlReviewThread[];
+  checks?: GraphqlCheckContext[];
+} = {}): GraphqlPrPayload {
   return {
     number: 42,
     title: "feat: sample PR",
@@ -90,7 +123,7 @@ test("Property invariant (R3.1): non-OPEN PRs NEVER trigger MERGE_CONFLICT acros
 
 test("Property invariant: unresolved + resolved thread count always equals total threads", () => {
   for (let n = 0; n < 30; n++) {
-    const threads = Array.from({ length: n }, (_, i) => ({
+    const threads: GraphqlReviewThread[] = Array.from({ length: n }, (_, i) => ({
       isResolved: i % 2 === 0,
       isOutdated: i % 3 === 0,
       path: `f${i}.ts`,
@@ -153,7 +186,10 @@ test("Usage Log: validates inputs and preserves exact 9 columns under 200 hostil
       assert.equal(splitMarkdownRow(row).length, 9);
     }
 
-    await appendUsageLog({ task: "PR-10", type: "FE", mode: "full", baselineMin: 30, durationMin: 10, stepsAuto: 9, status: "PASS", note: "A | B\nC" }, logPath);
+    await appendUsageLog(
+      { task: "PR-10", type: "FE", mode: "full", baselineMin: 30, durationMin: 10, stepsAuto: 9, status: "PASS", note: "A | B\nC" },
+      logPath
+    );
     const parsed = parseUsageLog(fs.readFileSync(logPath, "utf-8"));
     assert.equal(parsed.summary.totalRuns, 1);
     assert.equal(parsed.summary.totalTimeSavedMin, 20);
@@ -184,7 +220,6 @@ test("OpenSpec & Environment Orchestrator enforce real target modes and origin i
   );
   assert.equal(audit.originValid, false);
 
-  // Regression: fe-local-be-dev must reject unexpected origins & requireApiCalls must reject 0 calls
   const feDevBad = auditNetworkOrigin(
     [{ method: "GET", origin: "https://wrong-server.example.com", pathname: "/api/x", isApi: true, status: 200 }],
     { envMode: "fe-local-be-dev", expectedApiOrigin: "https://dev-api.example.com", feOrigin: "http://localhost:5173" }
@@ -200,8 +235,6 @@ test("OpenSpec & Environment Orchestrator enforce real target modes and origin i
   assert.equal(zeroCalls.originValid, false);
   assert.equal(zeroCalls.missingApiCalls, true);
 
-  // Regression: 3rd-party icon CDNs & analytics beacons must not cause false-positive origin blocks,
-  // while still failing requireApiCalls if ZERO real backend API calls occurred.
   const thirdPartyOnly = auditNetworkOrigin(
     [
       { method: "GET", origin: "https://api.iconify.design", pathname: "/solar.json", isApi: true, status: 200 },
@@ -255,8 +288,9 @@ test("Console Server: 0600 config, path-traversal block, CSRF block, and live SS
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-test-"));
   const cfgPath = path.join(tmp, "config.json");
   const { server } = createConsoleServer({ configPath: cfgPath });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
 
   try {
     loadConfig(cfgPath);
@@ -267,13 +301,15 @@ test("Console Server: 0600 config, path-traversal block, CSRF block, and live SS
     assert.equal(isAllowedLocalRequest({ host: "127.0.0.1:4310", origin: "https://evil.example" }, "POST").ok, false);
     assert.equal(resolveSafeEvidenceFile(tmp, "../etc", "passwd"), null);
 
-    // Hot-reload PUT
-    const cfg = (await (await fetch(`${base}/api/config`)).json()).config;
-    cfg.profiles[0].name = "Hot Reloaded";
-    assert.equal((await fetch(`${base}/api/config`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) })).status, 200);
-    assert.equal((await (await fetch(`${base}/api/config`)).json()).config.profiles[0].name, "Hot Reloaded");
+    const cfgData = (await (await fetch(`${base}/api/config`)).json()) as { config: { profiles: Array<{ name: string }> } };
+    cfgData.config.profiles[0].name = "Hot Reloaded";
+    assert.equal(
+      (await fetch(`${base}/api/config`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfgData.config) })).status,
+      200
+    );
+    const reloaded = (await (await fetch(`${base}/api/config`)).json()) as { config: { profiles: Array<{ name: string }> } };
+    assert.equal(reloaded.config.profiles[0].name, "Hot Reloaded");
 
-    // CSRF 403
     const csrf = await fetch(`${base}/api/jobs/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
@@ -281,20 +317,19 @@ test("Console Server: 0600 config, path-traversal block, CSRF block, and live SS
     });
     assert.equal(csrf.status, 403);
 
-    // Live SSE job with deterministic milestones (no fake +3% progress)
     const runRes = await fetch(`${base}/api/jobs/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "security-scan", params: { targetDir: tmp } }),
     });
     assert.equal(runRes.status, 201);
-    const { job } = await runRes.json();
+    const { job } = (await runRes.json()) as { job: { id: string } };
     const sse = await (await fetch(`${base}/api/jobs/${job.id}/stream`)).text();
     assert.match(sse, /event: snapshot/);
     assert.match(sse, /\[PASS\]/);
     assert.match(sse, /event: done/);
   } finally {
-    await new Promise((r) => server.close(r));
+    await new Promise<void>((r) => server.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -330,12 +365,10 @@ test("Regression: EnvOrchestrator teardown kills grandchild processes in process
     beUrl: "http://127.0.0.1:8080",
   });
   try {
-    // Spawn shell -> grandchild node process writing its PID and sleeping
     orch._spawn(
       `node -e 'const fs=require("fs"); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'`,
       { label: "TEST-PGROUP" }
     );
-    // Wait up to 3s for grandchild to write its PID
     const deadline = Date.now() + 3000;
     while (!fs.existsSync(pidFile) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
@@ -360,7 +393,6 @@ test("Regression: EnvOrchestrator teardown kills grandchild processes in process
 });
 
 test("Regression: CLI parseArgs handles negative numbers and rejects invalid security-scan dir explicitly", async () => {
-  // POSIX `--opt=-5` passes -5 cleanly to validateLogEntry
   assert.throws(
     () =>
       execFileSync("node", [CLI, "log", "--task", "PR-1", "--duration-min=-5"], {
@@ -368,7 +400,6 @@ test("Regression: CLI parseArgs handles negative numbers and rejects invalid sec
       }),
     /must be numbers >= 0/
   );
-  // Ambiguous `--opt -5` fails loudly instead of silently misparsing
   assert.throws(
     () =>
       execFileSync("node", [CLI, "log", "--task", "PR-1", "--duration-min", "-5"], {
@@ -377,16 +408,18 @@ test("Regression: CLI parseArgs handles negative numbers and rejects invalid sec
     /ambiguous/
   );
 
-  // Also verify Console server returns 400 instead of silently falling back on nonexistent targetDir
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-err-"));
   const cfgPath = path.join(tmp, "config.json");
   const { server } = createConsoleServer({ configPath: cfgPath });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
   try {
-    const cfg = (await (await fetch(`${base}/api/config`)).json()).config;
-    assert.equal(cfg.profiles[0].feUrl, "");
-    assert.equal(cfg.profiles[0].beUrl, "");
+    const cfgData = (await (await fetch(`${base}/api/config`)).json()) as {
+      config: { profiles: Array<{ feUrl: string; beUrl: string }> };
+    };
+    assert.equal(cfgData.config.profiles[0].feUrl, "");
+    assert.equal(cfgData.config.profiles[0].beUrl, "");
 
     const badScan = await fetch(`${base}/api/jobs/run`, {
       method: "POST",
@@ -394,9 +427,10 @@ test("Regression: CLI parseArgs handles negative numbers and rejects invalid sec
       body: JSON.stringify({ action: "security-scan", params: { targetDir: "/nonexistent/path/xyz" } }),
     });
     assert.equal(badScan.status, 400);
-    assert.match((await badScan.json()).error, /does not exist/);
+    const errJson = (await badScan.json()) as { error: string };
+    assert.match(errJson.error, /does not exist/);
   } finally {
-    await new Promise((r) => server.close(r));
+    await new Promise<void>((r) => server.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
@@ -419,7 +453,6 @@ test("Real OpenSpec bridge: lists active change, passes strict CLI validation & 
     assert.equal(sc.scenariosCount, 4);
     execFileSync("node", ["--check", out]);
 
-    // Verify local-only init creates openspec/, adds .git/info/exclude, leaves .gitignore & git status 100% clean
     const repoTmp = path.join(tmp, "team-repo");
     fs.mkdirSync(repoTmp, { recursive: true });
     execFileSync("git", ["-C", repoTmp, "init", "-q"]);
@@ -467,7 +500,6 @@ test("Ticket Intake & Secret Redaction: validates Backlog hosts, masks API keys 
   assert.match(md, /# \[PROJ-123\] Fix filter crash/);
   assert.match(md, /Still failing/);
 
-  // Redaction & secret preservation on save
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bk-cfg-"));
   const cfgPath = path.join(tmp, "config.json");
   try {
@@ -479,7 +511,6 @@ test("Ticket Intake & Secret Redaction: validates Backlog hosts, masks API keys 
     assert.equal(clientView.integrations.backlogApiKey, "");
     assert.equal(clientView.integrations.backlogApiKeySet, true);
 
-    // Subsequent PUT with blank key must preserve existing key on disk
     const updated = saveConfig(
       { integrations: { backlogSpaceHost: "demo-team.backlog.com", backlogApiKey: "" } },
       cfgPath

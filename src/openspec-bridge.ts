@@ -2,7 +2,7 @@
  * Real OpenSpec (`@fission-ai/openspec`) Workspace Bridge.
  *
  * Connects OpenSpec's real Spec-Driven Development lifecycle
- * (`propose -> validate --strict -> apply -> verify -> archive`)
+ * (`init-local -> propose -> validate --strict -> apply -> verify -> archive`)
  * directly into `pr-delivery` CLI, Console UI, and Playwright visual verification.
  */
 
@@ -10,18 +10,67 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseOpenSpec, renderVisualVerifyScript } from "./openspec-parser.mjs";
+import { parseOpenSpec, renderVisualVerifyScript, type OpenSpecScenario } from "./openspec-parser.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..");
+// Compiled location is dist/src/openspec-bridge.js -> 2 levels up is repository root
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
-export function resolveOpenSpecBin() {
+export interface TasksProgress {
+  done: number;
+  total: number;
+  pct: number;
+}
+
+export interface OpenSpecChangeSummary {
+  id: string;
+  summary: string;
+  hasProposal: boolean;
+  hasDesign: boolean;
+  hasTasks: boolean;
+  specFiles: string[];
+  scenariosCount: number;
+  scenarios: OpenSpecScenario[];
+  tasks: TasksProgress;
+}
+
+export interface OpenSpecWorkspaceInfo {
+  initialized: boolean;
+  projectDir: string;
+  openspecDir: string;
+  changes: OpenSpecChangeSummary[];
+  mainSpecsCount: number;
+}
+
+export interface OpenSpecValidationResult {
+  passed: boolean;
+  exitCode: number;
+  changeId: string;
+  raw: string;
+  report: unknown;
+}
+
+export interface OpenSpecScaffoldResult {
+  changeId: string;
+  scenariosCount: number;
+  outPath: string;
+}
+
+export interface OpenSpecInitLocalResult {
+  projectDir: string;
+  openspecDir: string;
+  alreadyInitialized: boolean;
+  excludePath: string | null;
+  excludeAdded: boolean;
+}
+
+export function resolveOpenSpecBin(): string {
   const localBin = path.join(REPO_ROOT, "node_modules", ".bin", "openspec");
   if (fs.existsSync(localBin)) return localBin;
   return "openspec";
 }
 
-function walkSpecFiles(dir, acc = []) {
+function walkSpecFiles(dir: string, acc: string[] = []): string[] {
   if (!fs.existsSync(dir)) return acc;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -34,7 +83,7 @@ function walkSpecFiles(dir, acc = []) {
   return acc;
 }
 
-export function parseTasksProgress(tasksMarkdown) {
+export function parseTasksProgress(tasksMarkdown: string): TasksProgress {
   let done = 0;
   let total = 0;
   for (const line of String(tasksMarkdown || "").split(/\r?\n/)) {
@@ -47,7 +96,7 @@ export function parseTasksProgress(tasksMarkdown) {
   return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
 }
 
-export function listOpenSpecChanges(projectDir = process.cwd()) {
+export function listOpenSpecChanges(projectDir = process.cwd()): OpenSpecWorkspaceInfo {
   const root = path.resolve(projectDir);
   const openspecDir = path.join(root, "openspec");
   const changesDir = path.join(openspecDir, "changes");
@@ -64,7 +113,7 @@ export function listOpenSpecChanges(projectDir = process.cwd()) {
   }
 
   const mainSpecsCount = walkSpecFiles(specsDir).length;
-  const changes = [];
+  const changes: OpenSpecChangeSummary[] = [];
 
   if (fs.existsSync(changesDir)) {
     for (const entry of fs.readdirSync(changesDir, { withFileTypes: true })) {
@@ -76,7 +125,7 @@ export function listOpenSpecChanges(projectDir = process.cwd()) {
       const changeSpecsDir = path.join(changeDir, "specs");
 
       const specFiles = walkSpecFiles(changeSpecsDir).sort();
-      const scenarios = [];
+      const scenarios: OpenSpecScenario[] = [];
       for (const sf of specFiles) {
         const parsed = parseOpenSpec(fs.readFileSync(sf, "utf-8"));
         for (const sc of parsed) {
@@ -124,10 +173,10 @@ export function listOpenSpecChanges(projectDir = process.cwd()) {
   };
 }
 
-export function validateOpenSpec(projectDir = process.cwd(), changeId = null) {
+export function validateOpenSpec(projectDir = process.cwd(), changeId: string | null = null): OpenSpecValidationResult {
   const root = path.resolve(projectDir);
   if (!fs.existsSync(path.join(root, "openspec"))) {
-    throw new Error(`No openspec/ directory found in ${root}. Run 'npx openspec init' first.`);
+    throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
   }
 
   const bin = resolveOpenSpecBin();
@@ -147,12 +196,13 @@ export function validateOpenSpec(projectDir = process.cwd(), changeId = null) {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     });
-  } catch (err) {
-    exitCode = err.status || 1;
-    stdout = String(err.stdout || err.stderr || err.message);
+  } catch (err: unknown) {
+    const e = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    exitCode = e.status || 1;
+    stdout = String(e.stdout || e.stderr || e.message || "");
   }
 
-  let json = null;
+  let json: unknown = null;
   try {
     json = JSON.parse(stdout);
   } catch {
@@ -168,7 +218,11 @@ export function validateOpenSpec(projectDir = process.cwd(), changeId = null) {
   };
 }
 
-export function scaffoldFromOpenSpecChange(projectDir, changeId, outPath) {
+export function scaffoldFromOpenSpecChange(
+  projectDir: string,
+  changeId: string,
+  outPath: string
+): OpenSpecScaffoldResult {
   const info = listOpenSpecChanges(projectDir);
   if (!info.initialized) {
     throw new Error(`No openspec/ directory in ${info.projectDir}.`);
@@ -198,14 +252,14 @@ export function scaffoldFromOpenSpecChange(projectDir, changeId, outPath) {
  * - Runs `openspec init --tools none --no-animation` (creates only `openspec/`, no agent tool dotfiles)
  * - Adds `openspec/` to `<git-common-dir>/info/exclude` (applies across repo and all git worktrees)
  */
-export function initOpenSpecLocal(projectDir = process.cwd()) {
+export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocalResult {
   const root = path.resolve(projectDir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     throw new Error(`Project directory does not exist: ${root}`);
   }
 
   const openspecDir = path.join(root, "openspec");
-  let alreadyInitialized = fs.existsSync(openspecDir);
+  const alreadyInitialized = fs.existsSync(openspecDir);
   if (!alreadyInitialized) {
     const bin = resolveOpenSpecBin();
     execFileSync(bin, ["init", "--tools", "none", "--no-animation", root], {
@@ -215,7 +269,7 @@ export function initOpenSpecLocal(projectDir = process.cwd()) {
     });
   }
 
-  let excludePath = null;
+  let excludePath: string | null = null;
   let excludeAdded = false;
   try {
     const commonDirRaw = execFileSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
@@ -232,7 +286,11 @@ export function initOpenSpecLocal(projectDir = process.cwd()) {
         .some((line) => line.trim() === "openspec/" || line.trim() === "/openspec/");
       if (!hasRule) {
         const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-        fs.appendFileSync(excludePath, `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`, "utf-8");
+        fs.appendFileSync(
+          excludePath,
+          `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`,
+          "utf-8"
+        );
         excludeAdded = true;
       }
     }

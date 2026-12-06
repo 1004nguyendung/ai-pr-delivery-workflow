@@ -1,6 +1,6 @@
 /**
  * Step 1 PR Intake, GraphQL Review Thread Triage & Hard Gate Evaluator.
- * Pure Node.js ESM (uses `gh api graphql`, zero Python/Bash wrappers).
+ * Strict TypeScript (uses `gh api graphql`, zero Python/Bash wrappers).
  */
 
 import { execFileSync } from "node:child_process";
@@ -56,7 +56,102 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 `;
 
-export function parsePrTarget(repoOrUrl, maybePrNumber) {
+export interface PrTarget {
+  owner: string;
+  name: string;
+  prNumber: number;
+}
+
+export interface CiFailure {
+  name: string;
+  state: string;
+}
+
+export interface UnresolvedReviewThread {
+  path: string;
+  line: number | null;
+  isOutdated: boolean;
+  commentCount: number;
+  author: string;
+  lastAuthor: string;
+  excerpt: string;
+}
+
+export interface PrGateWarning {
+  branch: string;
+  code: string;
+  message: string;
+}
+
+export interface GraphqlReviewComment {
+  author?: { login?: string | null } | null;
+  body?: string | null;
+}
+
+export interface GraphqlReviewThread {
+  isResolved?: boolean;
+  isOutdated?: boolean;
+  path?: string | null;
+  line?: number | null;
+  comments?: { nodes?: GraphqlReviewComment[] };
+}
+
+export interface GraphqlCheckContext {
+  name?: string;
+  conclusion?: string | null;
+  status?: string | null;
+  context?: string;
+  state?: string | null;
+}
+
+export interface GraphqlPrPayload {
+  number?: number;
+  title?: string;
+  url?: string;
+  state?: string;
+  mergeable?: string;
+  body?: string | null;
+  files?: { nodes?: Array<{ path?: string }> };
+  commits?: {
+    nodes?: Array<{
+      commit?: {
+        statusCheckRollup?: {
+          contexts?: { nodes?: GraphqlCheckContext[] };
+        } | null;
+      };
+    }>;
+  };
+  reviewThreads?: { nodes?: GraphqlReviewThread[] };
+}
+
+export interface PrGateReport {
+  number: number | undefined;
+  title: string;
+  url: string;
+  state: string;
+  mergeable: string;
+  filesCount: number;
+  isFrontend: boolean;
+  nonVisualExempt: boolean;
+  hasAc: boolean;
+  hasImage: boolean;
+  conflictTriggered: boolean;
+  ciFailures: CiFailure[];
+  unresolvedThreads: UnresolvedReviewThread[];
+  resolvedThreadsCount: number;
+  warnings: PrGateWarning[];
+  gatePassed: boolean;
+}
+
+export function parseRepo(repo: string): { owner: string; name: string } {
+  const parts = String(repo || "").trim().split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error(`Invalid repo '${repo}'. Expected '<owner>/<name>'.`);
+  }
+  return { owner: parts[0], name: parts[1] };
+}
+
+export function parsePrTarget(repoOrUrl: string | undefined, maybePrNumber?: string | number): PrTarget {
   const first = String(repoOrUrl || "").trim();
   const urlMatch = first.match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
   if (urlMatch) {
@@ -70,16 +165,8 @@ export function parsePrTarget(repoOrUrl, maybePrNumber) {
   return { owner, name, prNumber };
 }
 
-export function parseRepo(repo) {
-  const parts = String(repo || "").trim().split("/");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new Error(`Invalid repo '${repo}'. Expected '<owner>/<name>'.`);
-  }
-  return { owner: parts[0], name: parts[1] };
-}
-
-export function extractCiFailures(prData) {
-  const failures = [];
+export function extractCiFailures(prData: GraphqlPrPayload): CiFailure[] {
+  const failures: CiFailure[] = [];
   const commits = prData?.commits?.nodes || [];
   if (!commits.length) return failures;
   const contexts = commits[commits.length - 1]?.commit?.statusCheckRollup?.contexts?.nodes || [];
@@ -100,9 +187,12 @@ export function extractCiFailures(prData) {
   return failures;
 }
 
-export function extractReviewThreads(prData) {
+export function extractReviewThreads(prData: Pick<GraphqlPrPayload, "reviewThreads">): {
+  unresolved: UnresolvedReviewThread[];
+  resolvedCount: number;
+} {
   const threads = prData?.reviewThreads?.nodes || [];
-  const unresolved = [];
+  const unresolved: UnresolvedReviewThread[] = [];
   let resolvedCount = 0;
   for (const th of threads) {
     if (!th || typeof th !== "object") continue;
@@ -126,7 +216,7 @@ export function extractReviewThreads(prData) {
   return { unresolved, resolvedCount };
 }
 
-export function evaluatePrGates(prData) {
+export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   const state = String(prData?.state || "UNKNOWN").toUpperCase();
   const mergeable = String(prData?.mergeable || "UNKNOWN").toUpperCase();
   const body = String(prData?.body || "");
@@ -141,7 +231,7 @@ export function evaluatePrGates(prData) {
   const ciFailures = extractCiFailures(prData);
   const { unresolved: unresolvedThreads, resolvedCount } = extractReviewThreads(prData);
 
-  const warnings = [];
+  const warnings: PrGateWarning[] = [];
   if (conflictTriggered) {
     warnings.push({
       branch: "Branch 2",
@@ -198,7 +288,7 @@ export function evaluatePrGates(prData) {
   };
 }
 
-export function fetchPrGraphql(owner, name, prNumber) {
+export function fetchPrGraphql(owner: string, name: string, prNumber: number): GraphqlPrPayload {
   const stdout = execFileSync(
     "gh",
     [
@@ -215,7 +305,10 @@ export function fetchPrGraphql(owner, name, prNumber) {
     ],
     { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }
   );
-  const payload = JSON.parse(stdout);
+  const payload = JSON.parse(stdout) as {
+    errors?: unknown[];
+    data?: { repository?: { pullRequest?: GraphqlPrPayload | null } };
+  };
   if (payload.errors) {
     throw new Error(`GraphQL errors: ${JSON.stringify(payload.errors)}`);
   }
@@ -226,7 +319,7 @@ export function fetchPrGraphql(owner, name, prNumber) {
   return pr;
 }
 
-export function formatPrReport(report) {
+export function formatPrReport(report: PrGateReport): string {
   const lines = [
     `PR #${report.number}: ${report.title}`,
     `  State: ${report.state} | Mergeable: ${report.mergeable} | Conflict Branch: ${report.conflictTriggered}`,

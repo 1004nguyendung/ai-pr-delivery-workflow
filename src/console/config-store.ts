@@ -5,18 +5,53 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_ENV_MODES } from "../env-orchestrator.mjs";
-import { defaultUsageLogPath } from "../usage-log.mjs";
+import { VALID_ENV_MODES, type EnvMode } from "../env-orchestrator.js";
+import { defaultUsageLogPath } from "../usage-log.js";
 
-export function defaultConfigPath() {
+export interface ProjectProfile {
+  id: string;
+  name: string;
+  repo: string;
+  envMode: EnvMode;
+  feUrl: string;
+  beUrl: string;
+  feHealthUrl: string;
+  beHealthUrl: string;
+  feCmd: string;
+  feCwd: string;
+  beCmd: string;
+  beCwd: string;
+  verifyScript: string;
+  storageState: string;
+}
+
+export interface IntegrationsConfig {
+  backlogSpaceHost: string;
+  backlogApiKey: string;
+  backlogApiKeySet?: boolean;
+  clearBacklogApiKey?: boolean;
+}
+
+export interface DeliveryConfig {
+  version: number;
+  activeProfileId: string;
+  evidenceRoot: string;
+  usageLogFile: string;
+  webhookUrl: string;
+  integrations: IntegrationsConfig;
+  profiles: ProjectProfile[];
+  updatedAt?: string;
+}
+
+export function defaultConfigPath(): string {
   return process.env.PR_DELIVERY_CONFIG_FILE || path.join(os.homedir(), ".pr-delivery-config.json");
 }
 
-export function defaultEvidenceRoot() {
+export function defaultEvidenceRoot(): string {
   return process.env.PR_DELIVERY_EVIDENCE_ROOT || path.join(os.tmpdir(), "pr-delivery-evidence");
 }
 
-export function createDefaultConfig() {
+export function createDefaultConfig(): DeliveryConfig {
   return {
     version: 1,
     activeProfileId: "default",
@@ -48,12 +83,14 @@ export function createDefaultConfig() {
   };
 }
 
-export function sanitizeProfile(raw, idx = 0) {
+export function sanitizeProfile(raw: Partial<ProjectProfile> | undefined, idx = 0): ProjectProfile {
   const id = String(raw?.id || `profile-${idx + 1}`)
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, "-")
     .slice(0, 48);
-  const envMode = VALID_ENV_MODES.includes(raw?.envMode) ? raw.envMode : "fe-local-be-dev";
+  const envMode: EnvMode = VALID_ENV_MODES.includes(raw?.envMode as EnvMode)
+    ? (raw!.envMode as EnvMode)
+    : "fe-local-be-dev";
   return {
     id: id || `profile-${idx + 1}`,
     name: String(raw?.name || "Unnamed Profile").trim().slice(0, 80),
@@ -72,18 +109,18 @@ export function sanitizeProfile(raw, idx = 0) {
   };
 }
 
-export function validateAndNormalizeConfig(raw) {
+export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefined): DeliveryConfig {
   const fallback = createDefaultConfig();
   const input = Array.isArray(raw?.profiles) && raw.profiles.length > 0 ? raw.profiles : fallback.profiles;
-  const seen = new Set();
-  const profiles = [];
+  const seen = new Set<string>();
+  const profiles: ProjectProfile[] = [];
   for (let i = 0; i < input.length; i++) {
     const p = sanitizeProfile(input[i], i);
     if (seen.has(p.id)) p.id = `${p.id}-${i + 1}`;
     seen.add(p.id);
     profiles.push(p);
   }
-  const activeProfileId = seen.has(raw?.activeProfileId) ? raw.activeProfileId : profiles[0].id;
+  const activeProfileId = raw?.activeProfileId && seen.has(raw.activeProfileId) ? raw.activeProfileId : profiles[0].id;
   return {
     version: 1,
     activeProfileId,
@@ -102,7 +139,7 @@ export function validateAndNormalizeConfig(raw) {
   };
 }
 
-export function redactConfigForClient(cfg) {
+export function redactConfigForClient(cfg: DeliveryConfig): DeliveryConfig {
   const clone = structuredClone(cfg);
   const hasKey = Boolean(clone?.integrations?.backlogApiKey);
   clone.integrations = {
@@ -113,29 +150,32 @@ export function redactConfigForClient(cfg) {
   return clone;
 }
 
-export function loadConfig(configPath = defaultConfigPath()) {
+export function loadConfig(configPath = defaultConfigPath()): DeliveryConfig {
   if (!fs.existsSync(configPath)) {
     const initial = createDefaultConfig();
     saveConfig(initial, configPath);
     return initial;
   }
   try {
-    return validateAndNormalizeConfig(JSON.parse(fs.readFileSync(configPath, "utf-8")));
+    return validateAndNormalizeConfig(JSON.parse(fs.readFileSync(configPath, "utf-8")) as Partial<DeliveryConfig>);
   } catch {
     return createDefaultConfig();
   }
 }
 
-export function saveConfig(nextRaw, configPath = defaultConfigPath()) {
-  const merged = structuredClone(nextRaw || {});
+export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configPath = defaultConfigPath()): DeliveryConfig {
+  const merged: Partial<DeliveryConfig> = structuredClone(nextRaw || {});
   if (fs.existsSync(configPath)) {
     try {
-      const existing = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      const existing = JSON.parse(fs.readFileSync(configPath, "utf-8")) as Partial<DeliveryConfig>;
       const existingKey = String(existing?.integrations?.backlogApiKey || "").trim();
       const incomingKey = String(merged?.integrations?.backlogApiKey || "").trim();
       const shouldClear = Boolean(merged?.integrations?.clearBacklogApiKey);
       if (!incomingKey && !shouldClear && existingKey) {
-        merged.integrations = { ...(merged.integrations || {}), backlogApiKey: existingKey };
+        merged.integrations = {
+          backlogSpaceHost: merged.integrations?.backlogSpaceHost ?? existing.integrations?.backlogSpaceHost ?? "",
+          backlogApiKey: existingKey,
+        };
       }
     } catch {
       // ignore corrupted existing file
@@ -155,6 +195,6 @@ export function saveConfig(nextRaw, configPath = defaultConfigPath()) {
   return normalized;
 }
 
-export function getActiveProfile(config) {
+export function getActiveProfile(config: DeliveryConfig): ProjectProfile {
   return config.profiles.find((p) => p.id === config.activeProfileId) || config.profiles[0];
 }

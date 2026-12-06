@@ -2,14 +2,28 @@
  * OpenSpec delta-spec parser & Playwright visual-verify script scaffolder.
  */
 
-export function parseOpenSpec(markdown) {
+export interface OpenSpecStep {
+  keyword: string;
+  text: string;
+}
+
+export interface OpenSpecScenario {
+  acId: string;
+  changeType: string;
+  requirement: string;
+  title: string;
+  steps: OpenSpecStep[];
+  specFile?: string;
+}
+
+export function parseOpenSpec(markdown: string): OpenSpecScenario[] {
   const lines = String(markdown || "").split(/\r?\n/);
-  const scenarios = [];
+  const scenarios: OpenSpecScenario[] = [];
   let currentChangeType = "ADDED";
   let currentRequirement = "";
-  let currentScenario = null;
+  let currentScenario: OpenSpecScenario | null = null;
 
-  const flush = () => {
+  const flush = (): void => {
     if (currentScenario) {
       scenarios.push(currentScenario);
       currentScenario = null;
@@ -51,7 +65,10 @@ export function parseOpenSpec(markdown) {
   return scenarios;
 }
 
-export function renderVisualVerifyScript(scenarios, { specName = "change" } = {}) {
+export function renderVisualVerifyScript(
+  scenarios: OpenSpecScenario[],
+  { specName = "change" }: { specName?: string } = {}
+): string {
   if (!scenarios || scenarios.length === 0) {
     throw new Error("No OpenSpec '#### Scenario:' blocks found to scaffold.");
   }

@@ -11,28 +11,32 @@ permissions:
 
 jobs:
   verify:
-    name: Unified Node Tests & Security Scan
+    name: TypeScript Typecheck, Build, Tests & Security Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 22 with Yarn cache
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "yarn"
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+      - name: Install dependencies (frozen lockfile)
+        run: yarn install --frozen-lockfile
 
       - name: Ensure executable permissions
         run: chmod +x install.sh bin/pr-delivery.mjs examples/demo-sandbox.mjs
 
+      - name: Run strict TypeScript typecheck
+        run: yarn typecheck
+
       - name: Run unified test suite
-        run: npm test
+        run: yarn test
 
       - name: Run OpenSpec strict validation
         run: node bin/pr-delivery.mjs openspec validate
 
       - name: Run security hygiene scan
-        run: npm run security
+        run: yarn security

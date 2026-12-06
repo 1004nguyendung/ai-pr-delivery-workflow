@@ -13,8 +13,8 @@
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { EnvOrchestrator } from "../src/env-orchestrator.mjs";
-import { launchBrowser, VisualVerifyDriver } from "../src/visual-driver.mjs";
+import { EnvOrchestrator } from "../dist/src/env-orchestrator.js";
+import { launchBrowser, VisualVerifyDriver } from "../dist/src/visual-driver.js";
 
 function parseOutDir(argv) {
   const idx = argv.indexOf("--out-dir");

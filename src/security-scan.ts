@@ -7,10 +7,24 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+export interface SecretFinding {
+  file: string;
+  line: number;
+  rule: string;
+}
+
+export interface SecurityScanResult {
+  mode: "dir" | "staged";
+  target: string;
+  findings: SecretFinding[];
+  forbiddenFiles: string[];
+  passed: boolean;
+}
+
 const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", "evidence"]);
 const FORBIDDEN_FILE_RE = /(^|\/)\.env($|\.)|\.(pem|key|p12|pfx)$|auth\.json$/i;
 
-const SECRET_RULES = [
+const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "GitHub Token", re: /\b(?:ghp|gho)_[A-Za-z0-9]{20,}\b/ },
   { name: "GitHub Fine-Grained PAT", re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
   { name: "Google API Key", re: /\bAIza[0-9A-Za-z_-]{30,}\b/ },
@@ -23,7 +37,7 @@ const SECRET_RULES = [
   { name: "Hardcoded Secret Assignment", re: /\b(?:API_KEY|ACCESS_TOKEN|SECRET_KEY)\s*[:=]\s*["']?[A-Za-z0-9_/-]{16,}/ },
 ];
 
-function isBinary(buf) {
+function isBinary(buf: Buffer): boolean {
   const len = Math.min(buf.length, 4096);
   for (let i = 0; i < len; i++) {
     if (buf[i] === 0) return true;
@@ -31,8 +45,8 @@ function isBinary(buf) {
   return false;
 }
 
-export function scanTextForSecrets(text, fileLabel) {
-  const findings = [];
+export function scanTextForSecrets(text: string, fileLabel: string): SecretFinding[] {
+  const findings: SecretFinding[] = [];
   const lines = String(text || "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -49,7 +63,7 @@ export function scanTextForSecrets(text, fileLabel) {
   return findings;
 }
 
-function walkFiles(dir, rootDir, acc = []) {
+function walkFiles(dir: string, rootDir: string, acc: Array<{ full: string; rel: string }> = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (IGNORED_DIRS.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
@@ -63,13 +77,13 @@ function walkFiles(dir, rootDir, acc = []) {
   return acc;
 }
 
-export function scanDirectory(targetDir) {
+export function scanDirectory(targetDir: string): SecurityScanResult {
   const root = path.resolve(targetDir);
-  const findings = [];
-  const forbiddenFiles = [];
+  const findings: SecretFinding[] = [];
+  const forbiddenFiles: string[] = [];
 
   for (const { full, rel } of walkFiles(root, root)) {
-    if (rel === "src/security-scan.mjs" || rel.startsWith("tests/")) continue;
+    if (rel === "src/security-scan.ts" || rel.startsWith("tests/")) continue;
     const buf = fs.readFileSync(full);
     if (buf.length > 2 * 1024 * 1024 || isBinary(buf)) continue;
     findings.push(...scanTextForSecrets(buf.toString("utf-8"), rel));
@@ -95,10 +109,10 @@ export function scanDirectory(targetDir) {
   };
 }
 
-export function scanStagedDiff(repoDir) {
+export function scanStagedDiff(repoDir: string): SecurityScanResult {
   const root = path.resolve(repoDir);
-  const findings = [];
-  const forbiddenFiles = [];
+  const findings: SecretFinding[] = [];
+  const forbiddenFiles: string[] = [];
 
   const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only"], {
     encoding: "utf-8",
@@ -114,7 +128,7 @@ export function scanStagedDiff(repoDir) {
 
   const diff = execFileSync(
     "git",
-    ["-C", root, "diff", "--cached", "-U0", "--", ".", ":(exclude)src/security-scan.mjs", ":(exclude)tests/*"],
+    ["-C", root, "diff", "--cached", "-U0", "--", ".", ":(exclude)src/security-scan.ts", ":(exclude)tests/*"],
     { encoding: "utf-8" }
   );
 

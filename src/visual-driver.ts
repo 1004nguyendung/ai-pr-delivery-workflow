@@ -7,9 +7,52 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { auditNetworkOrigin, normalizeOrigin } from "./env-orchestrator.mjs";
+import type { Browser, BrowserContext, Locator, Page, Request, Response } from "playwright-core";
+import {
+  auditNetworkOrigin,
+  normalizeOrigin,
+  type NetworkAuditResult,
+  type NetworkLogEntry,
+  type ValidatedEnvConfig,
+} from "./env-orchestrator.js";
 
-function findPlaywrightFfmpeg() {
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number | null;
+  text: string;
+}
+
+export interface AcCapture {
+  acId: string;
+  caption: string;
+  passed: boolean;
+  filePath: string;
+  relativePath: string;
+  videoTimeSec: number;
+}
+
+export interface VisualVerifyFinalizeResult {
+  outDir: string;
+  videoPath: string | null;
+  srtPath: string;
+  tablePath: string;
+  metaPath: string;
+  networkProofPath: string;
+  networkAudit: NetworkAuditResult | null;
+  captures: AcCapture[];
+}
+
+interface OverlayWindow extends Window {
+  __AI_VERIFY_OVERLAY_INSTALLED__?: boolean;
+  __aiVerify?: {
+    moveCursor(x: number, y: number): void;
+    clickRipple(x: number, y: number): void;
+    setSubtitle(badge: string, text: string): void;
+    setHighlight(rect: { x: number; y: number; width: number; height: number } | null, tag: string): void;
+  };
+}
+
+function findPlaywrightFfmpeg(): string | null {
   const roots = [
     path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
     path.join(os.homedir(), ".cache", "ms-playwright"),
@@ -27,7 +70,7 @@ function findPlaywrightFfmpeg() {
   return null;
 }
 
-export function formatSrtTime(ms) {
+export function formatSrtTime(ms: number): string {
   const clamped = Math.max(0, Math.round(ms));
   const h = Math.floor(clamped / 3600000);
   const m = Math.floor((clamped % 3600000) / 60000);
@@ -36,12 +79,12 @@ export function formatSrtTime(ms) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(rem).padStart(3, "0")}`;
 }
 
-export function buildSrt(cues) {
+export function buildSrt(cues: Array<{ startMs: number; endMs: number | null; text: string }>): string {
   return (
     cues
       .map((cue, idx) => {
         const start = formatSrtTime(cue.startMs);
-        const end = formatSrtTime(Math.max(cue.endMs, cue.startMs + 400));
+        const end = formatSrtTime(Math.max(cue.endMs ?? cue.startMs + 400, cue.startMs + 400));
         const text = String(cue.text || "").replace(/\r?\n/g, " ").trim();
         return `${idx + 1}\n${start} --> ${end}\n${text}\n`;
       })
@@ -49,11 +92,14 @@ export function buildSrt(cues) {
   );
 }
 
-export function escapeMdCell(value) {
+export function escapeMdCell(value: unknown): string {
   return String(value ?? "").replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim();
 }
 
-export function sanitizeNetworkEntry(req, res) {
+export function sanitizeNetworkEntry(
+  req: Pick<Request, "url" | "method" | "resourceType">,
+  res: Pick<Response, "status">
+): NetworkLogEntry {
   const u = new URL(req.url());
   const rtype = req.resourceType();
   return {
@@ -66,7 +112,19 @@ export function sanitizeNetworkEntry(req, res) {
   };
 }
 
-export function buildEvidenceTableMarkdown({ title, videoFile, captures, envMeta, networkAudit }) {
+export function buildEvidenceTableMarkdown({
+  title,
+  videoFile,
+  captures,
+  envMeta,
+  networkAudit,
+}: {
+  title?: string;
+  videoFile?: string | null;
+  captures: Array<{ acId: string; caption: string; passed: boolean; relativePath?: string }>;
+  envMeta?: ValidatedEnvConfig | null;
+  networkAudit?: NetworkAuditResult | null;
+}): string {
   const lines = [`## AC Verification & Visual Evidence${title ? ` — ${title}` : ""}`, ""];
   if (envMeta) {
     lines.push("### Runtime Environment Proof (No Mock HTML)");
@@ -99,11 +157,12 @@ export function buildEvidenceTableMarkdown({ title, videoFile, captures, envMeta
   return lines.join("\n");
 }
 
-const OVERLAY_INIT_SCRIPT = () => {
-  if (window.__AI_VERIFY_OVERLAY_INSTALLED__) return;
-  window.__AI_VERIFY_OVERLAY_INSTALLED__ = true;
+const OVERLAY_INIT_SCRIPT = (): void => {
+  const win = window as OverlayWindow;
+  if (win.__AI_VERIFY_OVERLAY_INSTALLED__) return;
+  win.__AI_VERIFY_OVERLAY_INSTALLED__ = true;
 
-  function ensureOverlay() {
+  function ensureOverlay(): HTMLElement | null {
     if (!document.body) return null;
     let root = document.getElementById("__ai_verify_root");
     if (root) return root;
@@ -137,8 +196,8 @@ const OVERLAY_INIT_SCRIPT = () => {
     return root;
   }
 
-  window.__aiVerify = {
-    moveCursor(x, y) {
+  win.__aiVerify = {
+    moveCursor(x: number, y: number) {
       ensureOverlay();
       const el = document.getElementById("__ai_cursor");
       if (el) {
@@ -146,7 +205,7 @@ const OVERLAY_INIT_SCRIPT = () => {
         el.style.top = `${y}px`;
       }
     },
-    clickRipple(x, y) {
+    clickRipple(x: number, y: number) {
       const root = ensureOverlay();
       if (!root) return;
       const r = document.createElement("div");
@@ -156,7 +215,7 @@ const OVERLAY_INIT_SCRIPT = () => {
       root.appendChild(r);
       setTimeout(() => r.remove(), 600);
     },
-    setSubtitle(badge, text) {
+    setSubtitle(badge: string, text: string) {
       ensureOverlay();
       const sub = document.getElementById("__ai_subtitle");
       if (!sub) return;
@@ -207,23 +266,43 @@ const OVERLAY_INIT_SCRIPT = () => {
 };
 
 export class VisualVerifyDriver {
-  constructor(page, { outDir, title = "", viewport = { width: 1280, height: 720 }, envMeta = null }) {
+  public readonly page: Page;
+  public readonly outDir: string;
+  public readonly title: string;
+  public readonly viewport: { width: number; height: number };
+  public readonly envMeta: ValidatedEnvConfig | null;
+  private startedAt: number;
+  private cursorPos = { x: 40, y: 40 };
+  private stepIndex = 0;
+  private cues: SubtitleCue[] = [];
+  private captures: AcCapture[] = [];
+  private networkLog: NetworkLogEntry[] = [];
+  private navigatedUrls: string[] = [];
+
+  constructor(
+    page: Page,
+    {
+      outDir,
+      title = "",
+      viewport = { width: 1280, height: 720 },
+      envMeta = null,
+    }: {
+      outDir: string;
+      title?: string;
+      viewport?: { width: number; height: number };
+      envMeta?: ValidatedEnvConfig | null;
+    }
+  ) {
     this.page = page;
     this.outDir = path.resolve(outDir);
     this.title = title;
     this.viewport = viewport;
     this.envMeta = envMeta;
     this.startedAt = Date.now();
-    this.cursorPos = { x: 40, y: 40 };
-    this.stepIndex = 0;
-    this.cues = [];
-    this.captures = [];
-    this.networkLog = [];
-    this.navigatedUrls = [];
     fs.mkdirSync(this.outDir, { recursive: true });
   }
 
-  async init() {
+  async init(): Promise<void> {
     await this.page.addInitScript(OVERLAY_INIT_SCRIPT);
     this.page.on("response", (res) => {
       try {
@@ -241,12 +320,12 @@ export class VisualVerifyDriver {
     });
   }
 
-  async _syncOverlay() {
+  private async _syncOverlay(): Promise<void> {
     await this.page.evaluate(OVERLAY_INIT_SCRIPT);
-    await this.page.evaluate(({ x, y }) => window.__aiVerify?.moveCursor(x, y), this.cursorPos);
+    await this.page.evaluate(({ x, y }) => (window as OverlayWindow).__aiVerify?.moveCursor(x, y), this.cursorPos);
   }
 
-  _recordCue(badge, text) {
+  private _recordCue(badge: string, text: string): void {
     const now = Date.now() - this.startedAt;
     if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
       this.cues[this.cues.length - 1].endMs = now;
@@ -254,25 +333,28 @@ export class VisualVerifyDriver {
     this.cues.push({ startMs: now, endMs: null, text: badge ? `[${badge}] ${text}` : text });
   }
 
-  async step(acId, text, pauseMs = 500) {
+  async step(acId: string, text: string, pauseMs = 500): Promise<void> {
     this.stepIndex += 1;
     const badge = acId ? `${acId} · Step ${this.stepIndex}` : `Step ${this.stepIndex}`;
     await this._syncOverlay();
-    await this.page.evaluate(({ b, t }) => window.__aiVerify?.setSubtitle(b, t), { b: badge, t: text });
+    await this.page.evaluate(({ b, t }) => (window as OverlayWindow).__aiVerify?.setSubtitle(b, t), {
+      b: badge,
+      t: text,
+    });
     this._recordCue(badge, text);
     if (pauseMs > 0) await this.page.waitForTimeout(pauseMs);
   }
 
-  async highlight(locator, tag = "") {
+  async highlight(locator: Locator, tag = ""): Promise<{ x: number; y: number; width: number; height: number }> {
     await this._syncOverlay();
     await locator.scrollIntoViewIfNeeded();
     const box = await locator.boundingBox();
     if (!box) throw new Error(`Cannot highlight '${tag}': element has no visible bounding box.`);
-    await this.page.evaluate(({ r, t }) => window.__aiVerify?.setHighlight(r, t), { r: box, t: tag });
+    await this.page.evaluate(({ r, t }) => (window as OverlayWindow).__aiVerify?.setHighlight(r, t), { r: box, t: tag });
     return box;
   }
 
-  async moveTo(x, y, steps = 20) {
+  async moveTo(x: number, y: number, steps = 20): Promise<void> {
     await this._syncOverlay();
     const { x: sx, y: sy } = this.cursorPos;
     for (let i = 1; i <= steps; i++) {
@@ -281,37 +363,56 @@ export class VisualVerifyDriver {
       const nx = Math.round(sx + (x - sx) * ease);
       const ny = Math.round(sy + (y - sy) * ease);
       await this.page.mouse.move(nx, ny);
-      await this.page.evaluate(({ cx, cy }) => window.__aiVerify?.moveCursor(cx, cy), { cx: nx, cy: ny });
+      await this.page.evaluate(({ cx, cy }) => (window as OverlayWindow).__aiVerify?.moveCursor(cx, cy), {
+        cx: nx,
+        cy: ny,
+      });
       await this.page.waitForTimeout(16);
     }
     this.cursorPos = { x, y };
   }
 
-  async click(locator, acId, subtitle, { tag = acId, pauseAfterMs = 450 } = {}) {
+  async click(
+    locator: Locator,
+    acId: string,
+    subtitle: string,
+    { tag = acId, pauseAfterMs = 450 }: { tag?: string; pauseAfterMs?: number } = {}
+  ): Promise<void> {
     await this.step(acId, subtitle, 250);
     const box = await this.highlight(locator, tag);
     const cx = Math.round(box.x + box.width / 2);
     const cy = Math.round(box.y + box.height / 2);
     await this.moveTo(cx, cy, 22);
-    await this.page.evaluate(({ x, y }) => window.__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
+    await this.page.evaluate(({ x, y }) => (window as OverlayWindow).__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
     await locator.click();
     await this.page.waitForTimeout(pauseAfterMs);
   }
 
-  async type(locator, value, acId, subtitle, { tag = acId, clear = true, delayMs = 65, pauseAfterMs = 450 } = {}) {
+  async type(
+    locator: Locator,
+    value: string | number,
+    acId: string,
+    subtitle: string,
+    { tag = acId, clear = true, delayMs = 65, pauseAfterMs = 450 } = {}
+  ): Promise<void> {
     await this.step(acId, subtitle, 250);
     const box = await this.highlight(locator, tag);
     const cx = Math.round(box.x + Math.min(box.width / 2, 48));
     const cy = Math.round(box.y + box.height / 2);
     await this.moveTo(cx, cy, 20);
-    await this.page.evaluate(({ x, y }) => window.__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
+    await this.page.evaluate(({ x, y }) => (window as OverlayWindow).__aiVerify?.clickRipple(x, y), { x: cx, y: cy });
     await locator.click();
     if (clear) await locator.fill("");
     await locator.pressSequentially(String(value), { delay: delayMs });
     await this.page.waitForTimeout(pauseAfterMs);
   }
 
-  async captureAC(acId, locator, caption, { passed = true, boxLabel = null } = {}) {
+  async captureAC(
+    acId: string,
+    locator: Locator,
+    caption: string,
+    { passed = true, boxLabel = null }: { passed?: boolean; boxLabel?: string | null } = {}
+  ): Promise<string> {
     await this.step(acId, caption, 280);
     await this.highlight(locator, boxLabel || `[${acId}] ${passed ? "✓" : "✗"}`);
     await this.page.waitForTimeout(280);
@@ -324,7 +425,10 @@ export class VisualVerifyDriver {
     return filePath;
   }
 
-  async finalize(context, { strictOrigin = true, requireApiCalls = false } = {}) {
+  async finalize(
+    context: BrowserContext,
+    { strictOrigin = true, requireApiCalls = false }: { strictOrigin?: boolean; requireApiCalls?: boolean } = {}
+  ): Promise<VisualVerifyFinalizeResult> {
     console.log("[PHASE] Finalizing artifacts & auditing backend origin");
     const endMs = Date.now() - this.startedAt;
     if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
@@ -349,7 +453,7 @@ export class VisualVerifyDriver {
     const videoObj = this.page.video();
     await context.close();
 
-    let finalVideoFile = null;
+    let finalVideoFile: string | null = null;
     if (videoObj) {
       const rawWebm = await videoObj.path();
       const targetWebm = path.join(this.outDir, "demo.webm");
@@ -373,7 +477,6 @@ export class VisualVerifyDriver {
         convertedMp4 = false;
       }
 
-      // If MP4 transcode unavailable, remux WebM with Playwright's bundled ffmpeg to inject seek cues & duration
       if (!convertedMp4 && fs.existsSync(targetWebm)) {
         const pwFfmpeg = findPlaywrightFfmpeg();
         if (pwFfmpeg) {
@@ -445,12 +548,12 @@ export class VisualVerifyDriver {
     if (strictOrigin && networkAudit && !networkAudit.originValid) {
       if (networkAudit.missingApiCalls) {
         throw new Error(
-          `[BLOCKED] Zero live API calls observed in mode '${this.envMeta.envMode}' (--require-api-calls enabled).`
+          `[BLOCKED] Zero live API calls observed in mode '${this.envMeta?.envMode}' (--require-api-calls enabled).`
         );
       }
       const bad = networkAudit.wrongOriginCalls.map((c) => `${c.method} ${c.origin}${c.pathname}`).join(", ");
       throw new Error(
-        `[BLOCKED] Backend origin mismatch in mode '${this.envMeta.envMode}'! Expected '${this.envMeta.expectedApiOrigin}', got: ${bad}`
+        `[BLOCKED] Backend origin mismatch in mode '${this.envMeta?.envMode}'! Expected '${this.envMeta?.expectedApiOrigin}', got: ${bad}`
       );
     }
 
@@ -467,9 +570,12 @@ export class VisualVerifyDriver {
   }
 }
 
-export async function launchBrowser(playwright, { headless = true } = {}) {
-  const attempts = [{ channel: "chrome", headless }, { headless }];
-  let lastErr = null;
+export async function launchBrowser(
+  playwright: typeof import("playwright-core"),
+  { headless = true }: { headless?: boolean } = {}
+): Promise<Browser> {
+  const attempts = [{ channel: "chrome" as const, headless }, { headless }];
+  let lastErr: unknown = null;
   for (const opts of attempts) {
     try {
       return await playwright.chromium.launch(opts);
@@ -477,5 +583,6 @@ export async function launchBrowser(playwright, { headless = true } = {}) {
       lastErr = err;
     }
   }
-  throw new Error(`Failed to launch Chrome/Chromium via Playwright: ${lastErr?.message || lastErr}`);
+  const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(`Failed to launch Chrome/Chromium via Playwright: ${msg}`);
 }

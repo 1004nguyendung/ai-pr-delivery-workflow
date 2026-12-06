@@ -66,7 +66,7 @@ do_install() {
   fi
   chmod +x "$REPO_DIR/bin/pr-delivery.mjs" "$REPO_DIR/examples/demo-sandbox.mjs" 2>/dev/null || true
   echo ""
-  echo "Done! Next: npm install && npm run console"
+  echo "Done! Next: yarn install && yarn console"
 }
 
 do_check() {

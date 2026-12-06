@@ -12,6 +12,14 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.3.0` — 2026-12-06 (Strict TypeScript + Yarn Migration, 4 Separate Adversarial Rules & Mandatory Auto-Bootstrapped OpenSpec)
+- **Trigger:** Align tooling stack with team TypeScript + Yarn engineering standards, add CI `yarn typecheck` safety, eliminate lockfile drift, and ensure OpenSpec is never silently skipped on `task`/`epic` workflows.
+- **Changes:**
+  - Migrated entire CLI, Console server, ticket/PR intake, OpenSpec bridge, Visual Driver, and test suite to **strict TypeScript** (`tsconfig.json` `strict: true`, compiled to `dist/` via `yarn build`, checked by `yarn typecheck` on CI).
+  - Standardized package management on **Yarn (`yarn.lock`)**, removed `package-lock.json`, and updated GitHub Actions CI (`yarn install --frozen-lockfile`, `yarn typecheck`, `yarn test`, `yarn security`).
+  - Split `rules/adversarial-review-rules.md` into **4 distinct rules** (`Rule 1` 100x faster, `Rule 2` Delete half, `Rule 3` Bug → Property test, `Rule 4` Implicit invariants & Counterexamples).
+  - Made **OpenSpec (`@fission-ai/openspec`)** a mandatory auto-bootstrapped dependency via `openspec init-local` (hidden in `.git/info/exclude`, zero team impact).
+
 ### `v2.2.0` — 2026-12-05 (Mandatory Phase 0 Q&A Gate, 1-Word Shorthand Triggers, Backlog Ticket CLI & Local-Only OpenSpec)
 - **Trigger:** Real-world usage revealed repetitive boilerplate prompting across dozens of bugs/tasks/epics, third-party CDN/analytics requests causing false-positive backend origin blocks on live SPAs, and team reluctance to commit `openspec/` dotfiles into shared repositories.
 - **Changes:**

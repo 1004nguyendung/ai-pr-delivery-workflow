@@ -3,14 +3,72 @@
  * Uses real [PHASE] / [ENV OK] / [CAPTURE] / exit milestones — ZERO fake log-count percentages.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import { parsePrTarget } from "../pr-intake.mjs";
+import type { Readable } from "node:stream";
+import { parsePrTarget } from "../pr-intake.js";
+import type { DeliveryConfig, ProjectProfile } from "./config-store.js";
 
-const ACTION_MILESTONES = {
+export type JobAction =
+  | "pr-intake"
+  | "openspec-validate"
+  | "security-scan"
+  | "run-tests"
+  | "visual-verify-demo"
+  | "visual-verify-run";
+
+export interface JobLogEntry {
+  ts: string;
+  stream: "meta" | "stdout" | "stderr";
+  line: string;
+}
+
+export interface PublicJob {
+  id: string;
+  action: string;
+  label: string;
+  profileId: string;
+  status: "running" | "passed" | "failed" | "stopped";
+  phase: string;
+  milestones: string[];
+  completedSteps: number;
+  totalSteps: number;
+  exitCode: number | null;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number;
+  evidenceRunId: string | null;
+  logs: JobLogEntry[];
+}
+
+interface InternalJob {
+  id: string;
+  action: string;
+  label: string;
+  profileId: string;
+  status: "running" | "passed" | "failed" | "stopped";
+  phase: string;
+  milestones: string[];
+  completedSteps: number;
+  exitCode: number | null;
+  startedAt: string;
+  startedAtMs: number;
+  finishedAt: string | null;
+  finishedAtMs: number | null;
+  evidenceRunId: string | null;
+  logs: JobLogEntry[];
+  child: ChildProcess | null;
+}
+
+export interface JobEvent {
+  event: "log" | "done";
+  payload: unknown;
+}
+
+const ACTION_MILESTONES: Record<string, string[]> = {
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
   "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
@@ -20,26 +78,28 @@ const ACTION_MILESTONES = {
 };
 
 export class JobRunner {
-  constructor({ repoRoot }) {
+  public readonly repoRoot: string;
+  private jobs = new Map<string, InternalJob>();
+  private emitter = new EventEmitter();
+
+  constructor({ repoRoot }: { repoRoot: string }) {
     this.repoRoot = path.resolve(repoRoot);
-    this.jobs = new Map();
-    this.emitter = new EventEmitter();
     this.emitter.setMaxListeners(100);
   }
 
-  listJobs() {
+  listJobs(): PublicJob[] {
     return [...this.jobs.values()]
       .sort((a, b) => b.startedAtMs - a.startedAtMs)
       .slice(0, 30)
       .map((j) => this._publicJob(j));
   }
 
-  getJob(id) {
+  getJob(id: string): PublicJob | null {
     const j = this.jobs.get(id);
     return j ? this._publicJob(j) : null;
   }
 
-  _publicJob(j) {
+  private _publicJob(j: InternalJob): PublicJob {
     return {
       id: j.id,
       action: j.action,
@@ -59,17 +119,17 @@ export class JobRunner {
     };
   }
 
-  _emit(jobId, event, payload) {
-    this.emitter.emit(`job:${jobId}`, { event, payload });
+  private _emit(jobId: string, event: "log" | "done", payload: unknown): void {
+    this.emitter.emit(`job:${jobId}`, { event, payload } satisfies JobEvent);
   }
 
-  subscribe(jobId, listener) {
+  subscribe(jobId: string, listener: (evt: JobEvent) => void): () => void {
     const key = `job:${jobId}`;
     this.emitter.on(key, listener);
     return () => this.emitter.off(key, listener);
   }
 
-  _updateMilestoneFromLine(job, line) {
+  private _updateMilestoneFromLine(job: InternalJob, line: string): void {
     if (line.startsWith("[PHASE]")) {
       job.phase = line.replace("[PHASE]", "").trim();
       if (line.includes("Launching Playwright")) {
@@ -88,8 +148,8 @@ export class JobRunner {
     }
   }
 
-  _appendLog(job, stream, line) {
-    const entry = { ts: new Date().toISOString().slice(11, 19), stream, line };
+  private _appendLog(job: InternalJob, stream: "meta" | "stdout" | "stderr", line: string): void {
+    const entry: JobLogEntry = { ts: new Date().toISOString().slice(11, 19), stream, line };
     job.logs.push(entry);
     if (job.logs.length > 2000) job.logs.shift();
     this._updateMilestoneFromLine(job, line);
@@ -101,16 +161,38 @@ export class JobRunner {
     });
   }
 
-  buildCommand(action, params, config, profile) {
+  buildCommand(
+    action: string,
+    params: Record<string, unknown>,
+    config: DeliveryConfig,
+    profile: ProjectProfile
+  ): {
+    cmd: string;
+    args: string[];
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    label: string;
+    evidenceRunId: string | null;
+  } {
     const cli = path.join(this.repoRoot, "bin", "pr-delivery.mjs");
-    const env = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
+    const env: NodeJS.ProcessEnv = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
     if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
 
     if (action === "pr-intake") {
-      const { owner, name, prNumber } = parsePrTarget(params.repo || profile.repo || "", params.prNumber);
+      const { owner, name, prNumber } = parsePrTarget(
+        String(params.repo || profile.repo || ""),
+        params.prNumber as string | number | undefined
+      );
       const args = [cli, "intake", `${owner}/${name}`, String(prNumber)];
       if (params.strict) args.push("--strict");
-      return { cmd: "node", args, cwd: this.repoRoot, env, label: `PR Intake ${owner}/${name}#${prNumber}`, evidenceRunId: null };
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `PR Intake ${owner}/${name}#${prNumber}`,
+        evidenceRunId: null,
+      };
     }
 
     if (action === "openspec-validate") {
@@ -151,7 +233,7 @@ export class JobRunner {
     if (action === "run-tests") {
       return {
         cmd: "node",
-        args: ["--test", path.join(this.repoRoot, "tests", "all.test.mjs")],
+        args: ["--test", path.join(this.repoRoot, "dist", "tests", "all.test.js")],
         cwd: this.repoRoot,
         env,
         label: "Unified Automated Test Suite",
@@ -203,12 +285,17 @@ export class JobRunner {
     throw new Error(`Unsupported action: '${action}'`);
   }
 
-  startJob(action, params, config, profile) {
+  startJob(
+    action: string,
+    params: Record<string, unknown> | undefined,
+    config: DeliveryConfig,
+    profile: ProjectProfile
+  ): PublicJob {
     const spec = this.buildCommand(action, params || {}, config, profile);
     const id = crypto.randomBytes(6).toString("hex");
     const startedAtMs = Date.now();
     const milestones = ACTION_MILESTONES[action] || ["Run", "Complete"];
-    const job = {
+    const job: InternalJob = {
       id,
       action,
       label: spec.label,
@@ -237,15 +324,18 @@ export class JobRunner {
     });
     job.child = child;
 
-    const wire = (s, name) => {
+    const wire = (s: Readable | null, name: "stdout" | "stderr"): void => {
+      if (!s) return;
       let buf = "";
-      s.on("data", (c) => {
+      s.on("data", (c: Buffer) => {
         buf += c.toString("utf-8");
         const parts = buf.split(/\r?\n/);
         buf = parts.pop() || "";
         for (const line of parts) this._appendLog(job, name, line);
       });
-      s.on("end", () => { if (buf.trim()) this._appendLog(job, name, buf); });
+      s.on("end", () => {
+        if (buf.trim()) this._appendLog(job, name, buf);
+      });
     };
     wire(child.stdout, "stdout");
     wire(child.stderr, "stderr");
@@ -281,7 +371,7 @@ export class JobRunner {
     return this._publicJob(job);
   }
 
-  stopJob(id) {
+  stopJob(id: string): PublicJob | null {
     const job = this.jobs.get(id);
     if (!job) return null;
     if (job.child && job.child.exitCode === null && job.child.signalCode === null) {
