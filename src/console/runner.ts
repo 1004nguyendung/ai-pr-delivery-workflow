@@ -631,38 +631,48 @@ export class JobRunner {
     return child.exitCode === null && child.signalCode === null;
   }
 
+  private _stopJobInternal(
+    job: InternalJob,
+    graceMs: number,
+    keepAlive: boolean
+  ): { child: ChildProcess | null; killTimer: ReturnType<typeof setTimeout> | null } {
+    if (!job.child || !this._isProcessGroupAlive(job.child)) {
+      return { child: null, killTimer: null };
+    }
+    const child = job.child;
+    job.status = "stopped";
+    const sendSig = (signal: NodeJS.Signals): void => {
+      try {
+        if (process.platform !== "win32" && child.pid) {
+          process.kill(-child.pid, signal);
+        } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
+          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        } else {
+          child.kill(signal);
+        }
+      } catch {
+        // already exited
+      }
+    };
+    sendSig("SIGTERM");
+    this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
+    const killTimer = setTimeout(() => {
+      if (this._isProcessGroupAlive(child)) {
+        sendSig("SIGKILL");
+        this._appendLog(job, "meta", "[STOP] Escalated to SIGKILL for unresponsive job process group.");
+      }
+    }, graceMs);
+    if (!keepAlive) killTimer.unref();
+    child.once("close", () => {
+      if (!this._isProcessGroupAlive(child)) clearTimeout(killTimer);
+    });
+    return { child, killTimer };
+  }
+
   stopJob(id: string, graceMs = 2000): PublicJob | null {
     const job = this.jobs.get(id);
     if (!job) return null;
-    if (job.child && this._isProcessGroupAlive(job.child)) {
-      const child = job.child;
-      job.status = "stopped";
-      const sendSig = (signal: NodeJS.Signals): void => {
-        try {
-          if (process.platform !== "win32" && child.pid) {
-            process.kill(-child.pid, signal);
-          } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
-            execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-          } else {
-            child.kill(signal);
-          }
-        } catch {
-          // already exited
-        }
-      };
-      sendSig("SIGTERM");
-      this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
-      const killTimer = setTimeout(() => {
-        if (this._isProcessGroupAlive(child)) {
-          sendSig("SIGKILL");
-          this._appendLog(job, "meta", "[STOP] Escalated to SIGKILL for unresponsive job process group.");
-        }
-      }, graceMs);
-      killTimer.unref();
-      child.once("close", () => {
-        if (!this._isProcessGroupAlive(child)) clearTimeout(killTimer);
-      });
-    }
+    this._stopJobInternal(job, graceMs, false);
     return this._publicJob(job);
   }
 
@@ -689,8 +699,7 @@ export class JobRunner {
     const waiters: Array<Promise<void>> = [];
     for (const job of this.jobs.values()) {
       if (job.status !== "running") continue;
-      const child = job.child;
-      this.stopJob(job.id, graceMs);
+      const { child, killTimer } = this._stopJobInternal(job, graceMs, true);
       if (child && this._isProcessGroupAlive(child)) {
         waiters.push(
           new Promise<void>((resolve) => {
@@ -698,6 +707,7 @@ export class JobRunner {
             const finish = (): void => {
               if (settled) return;
               settled = true;
+              if (killTimer) clearTimeout(killTimer);
               clearTimeout(capTimer);
               clearInterval(pollTimer);
               child.off("close", onClose);
@@ -706,15 +716,17 @@ export class JobRunner {
             const onClose = (): void => {
               if (!this._isProcessGroupAlive(child)) finish();
             };
+            // Keep timers ref'd while actively awaiting teardown so Node's event loop
+            // does not exit before SIGKILL escalation finishes on Linux (dash).
             const pollTimer = setInterval(() => {
               if (!this._isProcessGroupAlive(child)) finish();
             }, 50);
-            pollTimer.unref();
             const capTimer = setTimeout(finish, graceMs + 750);
-            capTimer.unref();
             child.once("close", onClose);
           })
         );
+      } else if (killTimer) {
+        clearTimeout(killTimer);
       }
     }
     if (waiters.length > 0) {
