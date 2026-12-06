@@ -12,6 +12,18 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.3.1` — 2026-12-06 (Full Audit Hardening: Deadlock/Security Fixes, Pagination, CLI Reply/Archive & Console Completeness)
+- **Trigger:** End-to-end codebase audit against the 4 Adversarial Review Rules uncovered process pipe deadlock, navigation query-string leak, unredacted webhook URL, HTTP Range edge cases, pagination gaps, and missing Step 4 CLI/Console actions.
+- **Reliability & Security Fixes:**
+  - `src/env-orchestrator.ts`: Drained spawned `child.stdout` to prevent >64KB dev-server pipe deadlocks; fixed IPv6 `[::1]` detection in `isLocalUrl()`; tightened `auditNetworkOrigin()` to reject wrong local ports in `fullstack-local` and enforce origin integrity in `deployed`; added `SIGTERM -> SIGKILL` escalation in `teardown()`.
+  - `src/visual-driver.ts`: Stripped query strings from `navigatedUrls` in `network-proof.json`; prevented `captureAC()` filename overwrites on duplicate `acId` (Before/After); computed `durationSec` before `ffmpeg` transcoding; failed `finalize()` on 5xx server errors (opt-out `--allow-5xx`) and failed AC captures (`passed: false`).
+  - `src/console/`: Redacted `webhookUrl` in `GET /api/config` (with blank-PUT preservation + UI Clear buttons for both `backlogApiKey` and `webhookUrl`); fixed HTTP Range `416` handling & stream error guards; preferred `demo.mp4` over `demo.webm`; added `SIGINT`/`SIGTERM` job cleanup; supported BE-only `beCwd` fallback; fixed `+ New Profile` ID collision and `EventSource` `onerror` handling.
+  - `src/security-scan.ts`: Used `git ls-files --cached --others --exclude-standard` to respect `.gitignore`; parsed unified diff hunk headers for accurate staged line numbers; stopped excluding `tests/*` on external repositories; added Slack webhook, Stripe live key, and credentialed DB URI rules + 20MB `maxBuffer`.
+- **Workflow Completeness & Docs Alignment:**
+  - `src/ticket-intake.ts` & `src/pr-intake.ts`: Added Backlog comment pagination (`minId`) and `--comment` posting; added GraphQL PR pagination (`files`, `reviewThreads`), `CI_PENDING` & `CHANGES_REQUESTED` gates, GHES hostname support, thread IDs, and `pr-delivery reply --thread-id`.
+  - `src/openspec-bridge.ts` & `src/cli.ts`: Added `pr-delivery openspec archive <changeId>`, `--auto-log-task` failure logging (Branch 3), and Console actions (`ticket-fetch`, `openspec-init-local`, `openspec-archive`, `--require-api-calls` toggle).
+  - `install.sh`, `skills/pr-delivery/SKILL.md`, `prompts/01..05`, `README.md`: Added Claude Code global rule install + `yarn`/`dist` checks in `--check`, and aligned all docs/prompts to v2.3.1.
+
 ### `v2.3.0` — 2026-12-06 (Strict TypeScript + Yarn Migration, 4 Separate Adversarial Rules & Mandatory Auto-Bootstrapped OpenSpec)
 - **Trigger:** Align tooling stack with team TypeScript + Yarn engineering standards, add CI `yarn typecheck` safety, eliminate lockfile drift, and ensure OpenSpec is never silently skipped on `task`/`epic` workflows.
 - **Changes:**

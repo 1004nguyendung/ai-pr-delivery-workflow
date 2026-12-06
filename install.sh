@@ -16,6 +16,7 @@ TARGETS=(
 
 RULE_TARGETS=(
   "$HOME_ROOT/.gemini/config/rules/pr-delivery-triggers.md|Antigravity Global Rule"
+  "$HOME_ROOT/.claude/rules/pr-delivery-triggers.md|Claude Code Global Rule"
 )
 
 ACTION="install"
@@ -94,7 +95,7 @@ do_check() {
       fi
     done
   fi
-  for bin in git gh node; do
+  for bin in git gh node yarn; do
     if command -v "$bin" >/dev/null 2>&1; then
       echo "[OK] $bin: $(command -v "$bin")"
     else
@@ -102,6 +103,17 @@ do_check() {
       failed=1
     fi
   done
+  if [[ -f "$REPO_DIR/dist/src/cli.js" ]]; then
+    echo "[OK] Compiled CLI: $REPO_DIR/dist/src/cli.js"
+  else
+    echo "[FAIL] Compiled CLI missing ($REPO_DIR/dist/src/cli.js). Run 'yarn install && yarn build'." >&2
+    failed=1
+  fi
+  if command -v ffmpeg >/dev/null 2>&1; then
+    echo "[OK] ffmpeg: $(command -v ffmpeg)"
+  else
+    echo "[WARN] System ffmpeg not found; Playwright bundled ffmpeg will be used (run 'yarn setup:video')."
+  fi
   return "$failed"
 }
 

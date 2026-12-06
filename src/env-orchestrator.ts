@@ -104,18 +104,36 @@ export function isThirdPartyTelemetryOrAsset(origin: string, extraIgnoredOrigins
   return DEFAULT_IGNORED_THIRD_PARTY_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
 export function isLocalUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
-    return (
-      u.hostname === "localhost" ||
-      u.hostname === "127.0.0.1" ||
-      u.hostname === "::1" ||
-      u.hostname.endsWith(".local")
-    );
+    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) || u.hostname.toLowerCase().endsWith(".local");
   } catch {
     return false;
   }
+}
+
+function isOriginAllowed(origin: string, allowedOrigins: Set<string>): boolean {
+  if (allowedOrigins.has(origin)) return true;
+  try {
+    const target = new URL(origin);
+    if (!LOOPBACK_HOSTS.has(target.hostname.toLowerCase())) return false;
+    for (const candidate of allowedOrigins) {
+      const c = new URL(candidate);
+      if (
+        LOOPBACK_HOSTS.has(c.hostname.toLowerCase()) &&
+        c.protocol === target.protocol &&
+        c.port === target.port
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 export function normalizeOrigin(rawUrl: string): string {
@@ -237,7 +255,7 @@ export function auditNetworkOrigin(
   const apiCalls: NetworkLogEntry[] = [];
 
   for (const call of rawApiCalls) {
-    if (!allowed.has(call.origin) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
+    if (!isOriginAllowed(call.origin, allowed) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
       ignoredThirdPartyCalls.push(call);
     } else {
       apiCalls.push(call);
@@ -249,12 +267,11 @@ export function auditNetworkOrigin(
 
   for (const call of apiCalls) {
     if (call.status >= 500) serverErrors.push(call);
-    if (envMode === "fullstack-local" && expectedApiOrigin) {
-      if (!allowed.has(call.origin) && !isLocalUrl(call.origin)) {
-        wrongOriginCalls.push(call);
-      }
-    } else if (envMode === "fe-local-be-dev" && expectedApiOrigin) {
-      if (!allowed.has(call.origin)) {
+    if (
+      expectedApiOrigin &&
+      (envMode === "fullstack-local" || envMode === "fe-local-be-dev" || envMode === "deployed")
+    ) {
+      if (!isOriginAllowed(call.origin, allowed)) {
         wrongOriginCalls.push(call);
       }
     }
@@ -293,6 +310,7 @@ export class EnvOrchestrator {
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stdout?.resume();
     child.stderr?.on("data", (c: Buffer) => {
       const txt = c.toString().trim();
       if (txt) process.stderr.write(`[${label}] ${txt}\n`);
@@ -359,20 +377,48 @@ export class EnvOrchestrator {
     return this.validated;
   }
 
-  async teardown(): Promise<void> {
-    for (const { child, label } of this.children.reverse()) {
-      if (child.exitCode !== null || child.signalCode !== null) continue;
+  async teardown(graceMs = 2000): Promise<void> {
+    const active = [...this.children].reverse();
+    this.children = [];
+
+    const sendSignal = (child: ChildProcess, signal: NodeJS.Signals): void => {
       try {
         if (process.platform !== "win32" && child.pid) {
-          process.kill(-child.pid, "SIGTERM");
+          process.kill(-child.pid, signal);
         } else {
-          child.kill("SIGTERM");
+          child.kill(signal);
         }
-        console.log(`[ENV] Stopped managed process group: ${label} (pid ${child.pid})`);
       } catch {
         // Process group already exited
       }
+    };
+
+    const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<boolean> => {
+      if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          child.off("exit", onExit);
+          resolve(false);
+        }, timeoutMs);
+        const onExit = (): void => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        child.once("exit", onExit);
+      });
+    };
+
+    for (const { child, label } of active) {
+      if (child.exitCode !== null || child.signalCode !== null) continue;
+      sendSignal(child, "SIGTERM");
+      const exited = await waitForExit(child, graceMs);
+      if (!exited) {
+        sendSignal(child, "SIGKILL");
+        await waitForExit(child, 500);
+        console.log(`[ENV] Force-killed stubborn process group: ${label} (pid ${child.pid})`);
+      } else {
+        console.log(`[ENV] Stopped managed process group: ${label} (pid ${child.pid})`);
+      }
     }
-    this.children = [];
   }
 }

@@ -10,11 +10,15 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { parsePrTarget } from "../pr-intake.js";
-import type { DeliveryConfig, ProjectProfile } from "./config-store.js";
+import { parseBacklogTarget } from "../ticket-intake.js";
+import { resolveProfileProjectDir, type DeliveryConfig, type ProjectProfile } from "./config-store.js";
 
 export type JobAction =
+  | "ticket-fetch"
   | "pr-intake"
+  | "openspec-init-local"
   | "openspec-validate"
+  | "openspec-archive"
   | "security-scan"
   | "run-tests"
   | "visual-verify-demo"
@@ -69,13 +73,18 @@ export interface JobEvent {
 }
 
 const ACTION_MILESTONES: Record<string, string[]> = {
+  "ticket-fetch": ["Fetch Backlog Ticket", "Render Structured Context"],
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
+  "openspec-init-local": ["Bootstrap Local OpenSpec", "Exclude in .git/info/exclude"],
   "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
+  "openspec-archive": ["Archive OpenSpec Change", "Merge Delta Specs"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
-  "run-tests": ["Execute Unified Test Suite", "Verify All Pass"],
+  "run-tests": ["Build TypeScript", "Execute Unified Test Suite"],
   "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
   "visual-verify-run": ["Check Target Environment", "Record Browser & Capture ACs", "Audit Network Origin"],
 };
+
+const MAX_STORED_JOBS = 100;
 
 export class JobRunner {
   public readonly repoRoot: string;
@@ -132,14 +141,18 @@ export class JobRunner {
   private _updateMilestoneFromLine(job: InternalJob, line: string): void {
     if (line.startsWith("[PHASE]")) {
       job.phase = line.replace("[PHASE]", "").trim();
-      if (line.includes("Launching Playwright")) {
+      if (
+        line.includes("Launching Playwright") ||
+        line.includes("Evaluating PR hard gates") ||
+        line.includes("Archiving OpenSpec")
+      ) {
         job.completedSteps = Math.max(job.completedSteps, 1);
       } else if (line.includes("Finalizing artifacts")) {
         job.completedSteps = Math.max(job.completedSteps, 2);
       }
-    } else if (line.includes("[ENV OK]")) {
+    } else if (line.includes("[ENV OK]") || line.includes("Done in ") || line.includes("[OK] Initialized")) {
       job.completedSteps = Math.max(job.completedSteps, 1);
-      job.phase = "Target environment verified";
+      if (line.includes("[ENV OK]")) job.phase = "Target environment verified";
     } else if (line.startsWith("[CAPTURE]")) {
       job.phase = `Captured ${line.replace("[CAPTURE]", "").trim()}`;
     } else if (line.includes("[PASS]")) {
@@ -178,26 +191,62 @@ export class JobRunner {
     const env: NodeJS.ProcessEnv = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
     if (config.webhookUrl) env.WORKFLOW_ERROR_WEBHOOK_URL = config.webhookUrl;
 
+    if (action === "ticket-fetch") {
+      const target = parseBacklogTarget(
+        String(params.ticket || ""),
+        String(params.space || config.integrations?.backlogSpaceHost || "")
+      );
+      const args = [cli, "ticket", target.issueKey, "--space", target.spaceHost];
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `Backlog Ticket ${target.issueKey}`,
+        evidenceRunId: null,
+      };
+    }
+
     if (action === "pr-intake") {
-      const { owner, name, prNumber } = parsePrTarget(
+      const target = parsePrTarget(
         String(params.repo || profile.repo || ""),
         params.prNumber as string | number | undefined
       );
-      const args = [cli, "intake", `${owner}/${name}`, String(prNumber)];
+      const rawUrl = String(params.repo || "").trim();
+      const args = rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
+        ? [cli, "intake", rawUrl]
+        : [cli, "intake", `${target.owner}/${target.name}`, String(target.prNumber)];
       if (params.strict) args.push("--strict");
       return {
         cmd: "node",
         args,
         cwd: this.repoRoot,
         env,
-        label: `PR Intake ${owner}/${name}#${prNumber}`,
+        label: `PR Intake ${target.owner}/${target.name}#${target.prNumber}`,
+        evidenceRunId: null,
+      };
+    }
+
+    if (action === "openspec-init-local") {
+      const explicitDir = String(params.projectDir || "").trim();
+      const targetDir = explicitDir && fs.existsSync(explicitDir)
+        ? explicitDir
+        : resolveProfileProjectDir(profile, this.repoRoot);
+      return {
+        cmd: "node",
+        args: [cli, "openspec", "init-local", "--project", targetDir],
+        cwd: this.repoRoot,
+        env,
+        label: `OpenSpec Init Local (${path.basename(targetDir)})`,
         evidenceRunId: null,
       };
     }
 
     if (action === "openspec-validate") {
-      const explicitDir = String(params.projectDir || profile.feCwd || "").trim();
-      const targetDir = explicitDir && fs.existsSync(explicitDir) ? explicitDir : this.repoRoot;
+      const explicitDir = String(params.projectDir || "").trim();
+      const targetDir = explicitDir && fs.existsSync(explicitDir)
+        ? explicitDir
+        : resolveProfileProjectDir(profile, this.repoRoot);
       const args = [cli, "openspec", "validate"];
       if (params.changeId) args.push(String(params.changeId));
       args.push("--project", targetDir);
@@ -211,9 +260,30 @@ export class JobRunner {
       };
     }
 
+    if (action === "openspec-archive") {
+      const changeId = String(params.changeId || "").trim();
+      if (!changeId) {
+        throw new Error("Select a specific OpenSpec change before archiving.");
+      }
+      const explicitDir = String(params.projectDir || "").trim();
+      const targetDir = explicitDir && fs.existsSync(explicitDir)
+        ? explicitDir
+        : resolveProfileProjectDir(profile, this.repoRoot);
+      const args = [cli, "openspec", "archive", changeId, "--project", targetDir];
+      if (params.skipSpecs) args.push("--skip-specs");
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `OpenSpec Archive (${changeId})`,
+        evidenceRunId: null,
+      };
+    }
+
     if (action === "security-scan") {
-      const explicitDir = String(params.targetDir || profile.feCwd || "").trim();
-      const targetDir = explicitDir || this.repoRoot;
+      const explicitDir = String(params.targetDir || "").trim();
+      const targetDir = explicitDir || profile.feCwd || profile.beCwd || this.repoRoot;
       if (!fs.existsSync(targetDir)) {
         throw new Error(`Security scan target directory does not exist: ${targetDir}`);
       }
@@ -231,12 +301,13 @@ export class JobRunner {
     }
 
     if (action === "run-tests") {
+      const yarnCmd = process.platform === "win32" ? "yarn.cmd" : "yarn";
       return {
-        cmd: "node",
-        args: ["--test", path.join(this.repoRoot, "dist", "tests", "all.test.js")],
+        cmd: yarnCmd,
+        args: ["test"],
         cwd: this.repoRoot,
         env,
-        label: "Unified Automated Test Suite",
+        label: "Build & Unified Test Suite",
         evidenceRunId: null,
       };
     }
@@ -271,6 +342,7 @@ export class JobRunner {
       if (profile.beCmd) args.push("--be-cmd", profile.beCmd);
       if (profile.beCwd) args.push("--be-cwd", profile.beCwd);
       if (profile.storageState) args.push("--storage-state", profile.storageState);
+      if (params.requireApiCalls !== false) args.push("--require-api-calls");
       if (params.headed) args.push("--headed");
       return {
         cmd: "node",
@@ -314,6 +386,7 @@ export class JobRunner {
       child: null,
     };
     this.jobs.set(id, job);
+    this._evictOldJobs();
 
     this._appendLog(job, "meta", `$ ${spec.cmd} ${spec.args.join(" ")}`);
     const child = spawn(spec.cmd, spec.args, {
@@ -388,5 +461,24 @@ export class JobRunner {
       this._appendLog(job, "meta", "[STOP] Sent SIGTERM to job process group.");
     }
     return this._publicJob(job);
+  }
+
+  private _evictOldJobs(): void {
+    if (this.jobs.size <= MAX_STORED_JOBS) return;
+    const finished = [...this.jobs.values()]
+      .filter((j) => j.status !== "running")
+      .sort((a, b) => a.startedAtMs - b.startedAtMs);
+    for (const old of finished) {
+      if (this.jobs.size <= MAX_STORED_JOBS) break;
+      this.jobs.delete(old.id);
+    }
+  }
+
+  stopAllRunningJobs(): void {
+    for (const job of this.jobs.values()) {
+      if (job.status === "running") {
+        this.stopJob(job.id);
+      }
+    }
   }
 }

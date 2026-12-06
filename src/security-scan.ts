@@ -21,7 +21,8 @@ export interface SecurityScanResult {
   passed: boolean;
 }
 
-const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", "evidence"]);
+const GIT_MAX_BUFFER = 20 * 1024 * 1024;
+const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", "evidence", ".next", ".venv"]);
 const FORBIDDEN_FILE_RE = /(^|\/)\.env($|\.)|\.(pem|key|p12|pfx)$|auth\.json$/i;
 
 const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
@@ -29,13 +30,32 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "GitHub Fine-Grained PAT", re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
   { name: "Google API Key", re: /\bAIza[0-9A-Za-z_-]{30,}\b/ },
   { name: "OpenAI/Anthropic Key", re: /\bsk-[A-Za-z0-9_-]{20,}\b/ },
+  { name: "Stripe Live Key", re: /\bsk_live_[A-Za-z0-9]{20,}\b/ },
   { name: "Slack Token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  { name: "Slack Webhook URL", re: /https:\/\/hooks\.slack\.com\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9]{16,}/ },
   { name: "AWS Access Key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: "Database URL with Credentials", re: /\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s"']+:[^@\s"']{6,}@[^\s"']+/i },
   { name: "JWT", re: /\beyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\b/ },
   { name: "Bearer Header", re: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{16,}/i },
   { name: "Private Key Block", re: /BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY/ },
   { name: "Hardcoded Secret Assignment", re: /\b(?:API_KEY|ACCESS_TOKEN|SECRET_KEY)\s*[:=]\s*["']?[A-Za-z0-9_/-]{16,}/ },
 ];
+
+function isSelfWorkflowRepo(rootDir: string): boolean {
+  const pkgPath = path.join(rootDir, "package.json");
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { name?: string };
+    return pkg.name === "ai-pr-delivery-workflow";
+  } catch {
+    return false;
+  }
+}
+
+function shouldSkipSelfTestFile(rel: string, isSelfRepo: boolean): boolean {
+  if (!isSelfRepo) return false;
+  return rel === "src/security-scan.ts" || rel === "tests/all.test.ts";
+}
 
 function isBinary(buf: Buffer): boolean {
   const len = Math.min(buf.length, 4096);
@@ -77,20 +97,43 @@ function walkFiles(dir: string, rootDir: string, acc: Array<{ full: string; rel:
   return acc;
 }
 
+function listCandidateFiles(root: string): Array<{ full: string; rel: string }> {
+  if (fs.existsSync(path.join(root, ".git"))) {
+    try {
+      const raw = execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+        encoding: "utf-8",
+        maxBuffer: GIT_MAX_BUFFER,
+      });
+      return raw
+        .split("\0")
+        .filter(Boolean)
+        .map((rel) => ({ full: path.join(root, rel), rel: rel.replace(/\\/g, "/") }))
+        .filter(({ full }) => fs.existsSync(full) && fs.statSync(full).isFile());
+    } catch {
+      // Fall back to filesystem walk if git ls-files fails
+    }
+  }
+  return walkFiles(root, root);
+}
+
 export function scanDirectory(targetDir: string): SecurityScanResult {
   const root = path.resolve(targetDir);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
+  const selfRepo = isSelfWorkflowRepo(root);
 
-  for (const { full, rel } of walkFiles(root, root)) {
-    if (rel === "src/security-scan.ts" || rel.startsWith("tests/")) continue;
+  for (const { full, rel } of listCandidateFiles(root)) {
+    if (shouldSkipSelfTestFile(rel, selfRepo)) continue;
     const buf = fs.readFileSync(full);
     if (buf.length > 2 * 1024 * 1024 || isBinary(buf)) continue;
     findings.push(...scanTextForSecrets(buf.toString("utf-8"), rel));
   }
 
   if (fs.existsSync(path.join(root, ".git"))) {
-    const tracked = execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf-8" })
+    const tracked = execFileSync("git", ["-C", root, "ls-files"], {
+      encoding: "utf-8",
+      maxBuffer: GIT_MAX_BUFFER,
+    })
       .split(/\r?\n/)
       .filter(Boolean);
     for (const f of tracked) {
@@ -113,9 +156,11 @@ export function scanStagedDiff(repoDir: string): SecurityScanResult {
   const root = path.resolve(repoDir);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
+  const selfRepo = isSelfWorkflowRepo(root);
 
   const stagedFiles = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only"], {
     encoding: "utf-8",
+    maxBuffer: GIT_MAX_BUFFER,
   })
     .split(/\r?\n/)
     .filter(Boolean);
@@ -126,18 +171,29 @@ export function scanStagedDiff(repoDir: string): SecurityScanResult {
     }
   }
 
-  const diff = execFileSync(
-    "git",
-    ["-C", root, "diff", "--cached", "-U0", "--", ".", ":(exclude)src/security-scan.ts", ":(exclude)tests/*"],
-    { encoding: "utf-8" }
-  );
+  const diffArgs = ["-C", root, "diff", "--cached", "-U0", "--", "."];
+  if (selfRepo) {
+    diffArgs.push(":(exclude)src/security-scan.ts", ":(exclude)tests/all.test.ts");
+  }
+  const diff = execFileSync("git", diffArgs, {
+    encoding: "utf-8",
+    maxBuffer: GIT_MAX_BUFFER,
+  });
 
   let currentFile = "<staged>";
+  let currentLine = 0;
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith("+++ b/")) {
       currentFile = line.slice(6);
+      currentLine = 0;
+    } else if (line.startsWith("@@ ")) {
+      const m = line.match(/\+(\d+)(?:,\d+)?/);
+      if (m) currentLine = Number(m[1]);
     } else if (line.startsWith("+") && !line.startsWith("+++")) {
-      findings.push(...scanTextForSecrets(line.slice(1), currentFile));
+      for (const f of scanTextForSecrets(line.slice(1), currentFile)) {
+        findings.push({ ...f, line: currentLine > 0 ? currentLine : 1 });
+      }
+      if (currentLine > 0) currentLine += 1;
     }
   }
 

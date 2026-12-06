@@ -11,23 +11,26 @@ const AC_RE = /\bAC[-_ ]?\d+|Acceptance Criteria/i;
 const NON_VISUAL_RE = /Visual\s+Impact\s*:\s*None\b/i;
 
 const GRAPHQL_QUERY = `
-query($owner: String!, $name: String!, $number: Int!) {
+query($owner: String!, $name: String!, $number: Int!, $filesCursor: String, $threadsCursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number
       title
       url
       state
+      isDraft
       mergeable
+      reviewDecision
       body
-      files(first: 100) {
+      files(first: 100, after: $filesCursor) {
+        pageInfo { hasNextPage endCursor }
         nodes { path }
       }
       commits(last: 1) {
         nodes {
           commit {
             statusCheckRollup {
-              contexts(first: 50) {
+              contexts(first: 100) {
                 nodes {
                   ... on CheckRun { name conclusion status }
                   ... on StatusContext { context state }
@@ -37,16 +40,26 @@ query($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
-      reviewThreads(first: 100) {
+      reviewThreads(first: 100, after: $threadsCursor) {
+        pageInfo { hasNextPage endCursor }
         nodes {
+          id
           isResolved
           isOutdated
           path
           line
           comments(first: 10) {
+            totalCount
             nodes {
+              databaseId
               author { login }
               body
+            }
+          }
+          lastComment: comments(last: 1) {
+            nodes {
+              databaseId
+              author { login }
             }
           }
         }
@@ -56,10 +69,24 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 `;
 
+const REPLY_THREAD_MUTATION = `
+mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+    comment {
+      id
+      url
+    }
+  }
+}
+`;
+
+const GH_MAX_BUFFER = 10 * 1024 * 1024;
+
 export interface PrTarget {
   owner: string;
   name: string;
   prNumber: number;
+  hostname?: string;
 }
 
 export interface CiFailure {
@@ -68,6 +95,7 @@ export interface CiFailure {
 }
 
 export interface UnresolvedReviewThread {
+  threadId?: string;
   path: string;
   line: number | null;
   isOutdated: boolean;
@@ -84,16 +112,19 @@ export interface PrGateWarning {
 }
 
 export interface GraphqlReviewComment {
+  databaseId?: number | null;
   author?: { login?: string | null } | null;
   body?: string | null;
 }
 
 export interface GraphqlReviewThread {
+  id?: string;
   isResolved?: boolean;
   isOutdated?: boolean;
   path?: string | null;
   line?: number | null;
-  comments?: { nodes?: GraphqlReviewComment[] };
+  comments?: { totalCount?: number; nodes?: GraphqlReviewComment[] };
+  lastComment?: { nodes?: GraphqlReviewComment[] };
 }
 
 export interface GraphqlCheckContext {
@@ -104,14 +135,21 @@ export interface GraphqlCheckContext {
   state?: string | null;
 }
 
+export interface GraphqlPageInfo {
+  hasNextPage?: boolean;
+  endCursor?: string | null;
+}
+
 export interface GraphqlPrPayload {
   number?: number;
   title?: string;
   url?: string;
   state?: string;
+  isDraft?: boolean;
   mergeable?: string;
+  reviewDecision?: string | null;
   body?: string | null;
-  files?: { nodes?: Array<{ path?: string }> };
+  files?: { pageInfo?: GraphqlPageInfo; nodes?: Array<{ path?: string }> };
   commits?: {
     nodes?: Array<{
       commit?: {
@@ -121,7 +159,8 @@ export interface GraphqlPrPayload {
       };
     }>;
   };
-  reviewThreads?: { nodes?: GraphqlReviewThread[] };
+  reviewThreads?: { pageInfo?: GraphqlPageInfo; nodes?: GraphqlReviewThread[] };
+  truncated?: { files?: boolean; reviewThreads?: boolean };
 }
 
 export interface PrGateReport {
@@ -129,7 +168,9 @@ export interface PrGateReport {
   title: string;
   url: string;
   state: string;
+  isDraft: boolean;
   mergeable: string;
+  reviewDecision: string;
   filesCount: number;
   isFrontend: boolean;
   nonVisualExempt: boolean;
@@ -137,6 +178,7 @@ export interface PrGateReport {
   hasImage: boolean;
   conflictTriggered: boolean;
   ciFailures: CiFailure[];
+  ciPending: CiFailure[];
   unresolvedThreads: UnresolvedReviewThread[];
   resolvedThreadsCount: number;
   warnings: PrGateWarning[];
@@ -153,9 +195,12 @@ export function parseRepo(repo: string): { owner: string; name: string } {
 
 export function parsePrTarget(repoOrUrl: string | undefined, maybePrNumber?: string | number): PrTarget {
   const first = String(repoOrUrl || "").trim();
-  const urlMatch = first.match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
+  const urlMatch = first.match(/^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
   if (urlMatch) {
-    return { owner: urlMatch[1], name: urlMatch[2], prNumber: Number(urlMatch[3]) };
+    const host = urlMatch[1].toLowerCase();
+    const result: PrTarget = { owner: urlMatch[2], name: urlMatch[3], prNumber: Number(urlMatch[4]) };
+    if (host !== "github.com") result.hostname = host;
+    return result;
   }
   const { owner, name } = parseRepo(first);
   const prNumber = Number(maybePrNumber);
@@ -165,26 +210,36 @@ export function parsePrTarget(repoOrUrl: string | undefined, maybePrNumber?: str
   return { owner, name, prNumber };
 }
 
-export function extractCiFailures(prData: GraphqlPrPayload): CiFailure[] {
+export function extractCiStatuses(prData: GraphqlPrPayload): { failures: CiFailure[]; pending: CiFailure[] } {
   const failures: CiFailure[] = [];
+  const pending: CiFailure[] = [];
   const commits = prData?.commits?.nodes || [];
-  if (!commits.length) return failures;
+  if (!commits.length) return { failures, pending };
   const contexts = commits[commits.length - 1]?.commit?.statusCheckRollup?.contexts?.nodes || [];
   for (const ctx of contexts) {
     if (!ctx || typeof ctx !== "object") continue;
-    if ("conclusion" in ctx) {
+    if ("conclusion" in ctx || "status" in ctx) {
       const concl = String(ctx.conclusion || "").toUpperCase();
-      if (["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED"].includes(concl)) {
+      const status = String(ctx.status || "").toUpperCase();
+      if (["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE"].includes(concl)) {
         failures.push({ name: ctx.name || "unknown", state: concl });
+      } else if (!concl && ["IN_PROGRESS", "QUEUED", "WAITING", "PENDING", "REQUESTED"].includes(status)) {
+        pending.push({ name: ctx.name || "unknown", state: status });
       }
     } else if ("state" in ctx) {
       const st = String(ctx.state || "").toUpperCase();
       if (["FAILURE", "ERROR"].includes(st)) {
         failures.push({ name: ctx.context || "unknown", state: st });
+      } else if (st === "PENDING") {
+        pending.push({ name: ctx.context || "unknown", state: st });
       }
     }
   }
-  return failures;
+  return { failures, pending };
+}
+
+export function extractCiFailures(prData: GraphqlPrPayload): CiFailure[] {
+  return extractCiStatuses(prData).failures;
 }
 
 export function extractReviewThreads(prData: Pick<GraphqlPrPayload, "reviewThreads">): {
@@ -202,23 +257,28 @@ export function extractReviewThreads(prData: Pick<GraphqlPrPayload, "reviewThrea
     }
     const comments = th.comments?.nodes || [];
     const first = comments[0] || {};
-    const last = comments[comments.length - 1] || {};
-    unresolved.push({
+    const lastFromAlias = th.lastComment?.nodes?.[0];
+    const last = lastFromAlias || comments[comments.length - 1] || {};
+    const item: UnresolvedReviewThread = {
       path: th.path || "<general>",
       line: th.line ?? null,
       isOutdated: Boolean(th.isOutdated),
-      commentCount: comments.length,
+      commentCount: th.comments?.totalCount ?? comments.length,
       author: first.author?.login || "unknown",
       lastAuthor: last.author?.login || "unknown",
       excerpt: String(first.body || "").trim().replace(/\s+/g, " ").slice(0, 140),
-    });
+    };
+    if (th.id) item.threadId = th.id;
+    unresolved.push(item);
   }
   return { unresolved, resolvedCount };
 }
 
 export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   const state = String(prData?.state || "UNKNOWN").toUpperCase();
+  const isDraft = Boolean(prData?.isDraft);
   const mergeable = String(prData?.mergeable || "UNKNOWN").toUpperCase();
+  const reviewDecision = String(prData?.reviewDecision || "NONE").toUpperCase();
   const body = String(prData?.body || "");
   const files = (prData?.files?.nodes || []).map((n) => n?.path || "").filter(Boolean);
 
@@ -228,7 +288,7 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   const hasAc = AC_RE.test(body);
   const conflictTriggered = state === "OPEN" && mergeable === "CONFLICTING";
 
-  const ciFailures = extractCiFailures(prData);
+  const { failures: ciFailures, pending: ciPending } = extractCiStatuses(prData);
   const { unresolved: unresolvedThreads, resolvedCount } = extractReviewThreads(prData);
 
   const warnings: PrGateWarning[] = [];
@@ -260,11 +320,24 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
       message: `Failing CI check(s): ${ciFailures.map((f) => f.name).join(", ")}`,
     });
   }
+  if (ciPending.length > 0) {
+    warnings.push({
+      branch: "Branch 3",
+      code: "CI_PENDING",
+      message: `In-progress/pending CI check(s): ${ciPending.map((f) => `${f.name} (${f.state})`).join(", ")}`,
+    });
+  }
   if (unresolvedThreads.length > 0) {
     warnings.push({
       branch: "Checkpoint 1",
       code: "UNRESOLVED_THREADS",
       message: `${unresolvedThreads.length} unresolved inline review thread(s) require FIX/REFUTE triage.`,
+    });
+  } else if (reviewDecision === "CHANGES_REQUESTED") {
+    warnings.push({
+      branch: "Checkpoint 1",
+      code: "CHANGES_REQUESTED",
+      message: "PR has a CHANGES_REQUESTED review decision (check top-level review comments).",
     });
   }
 
@@ -273,7 +346,9 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
     title: prData?.title || "",
     url: prData?.url || "",
     state,
+    isDraft,
     mergeable,
+    reviewDecision,
     filesCount: files.length,
     isFrontend,
     nonVisualExempt,
@@ -281,6 +356,7 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
     hasImage,
     conflictTriggered,
     ciFailures,
+    ciPending,
     unresolvedThreads,
     resolvedThreadsCount: resolvedCount,
     warnings,
@@ -288,49 +364,106 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   };
 }
 
-export function fetchPrGraphql(owner: string, name: string, prNumber: number): GraphqlPrPayload {
-  const stdout = execFileSync(
-    "gh",
-    [
-      "api",
-      "graphql",
-      "-f",
-      `query=${GRAPHQL_QUERY}`,
-      "-F",
-      `owner=${owner}`,
-      "-F",
-      `name=${name}`,
-      "-F",
-      `number=${prNumber}`,
-    ],
-    { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }
-  );
-  const payload = JSON.parse(stdout) as {
-    errors?: unknown[];
-    data?: { repository?: { pullRequest?: GraphqlPrPayload | null } };
-  };
+function runGhGraphql<T>(args: string[], hostname?: string): T {
+  const fullArgs = ["api", "graphql"];
+  if (hostname && hostname !== "github.com") {
+    fullArgs.push("--hostname", hostname);
+  }
+  fullArgs.push(...args);
+  const stdout = execFileSync("gh", fullArgs, {
+    encoding: "utf-8",
+    maxBuffer: GH_MAX_BUFFER,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const payload = JSON.parse(stdout) as { errors?: unknown[]; data?: T };
   if (payload.errors) {
     throw new Error(`GraphQL errors: ${JSON.stringify(payload.errors)}`);
   }
-  const pr = payload?.data?.repository?.pullRequest;
-  if (!pr) {
-    throw new Error(`PR #${prNumber} not found in ${owner}/${name}`);
+  return payload.data as T;
+}
+
+export function fetchPrGraphql(owner: string, name: string, prNumber: number, hostname?: string): GraphqlPrPayload {
+  const maxPages = 5;
+  let filesCursor: string | null = null;
+  let threadsCursor: string | null = null;
+  let merged: GraphqlPrPayload | null = null;
+  const allFiles: Array<{ path?: string }> = [];
+  const allThreads: GraphqlReviewThread[] = [];
+  let filesHasMore = true;
+  let threadsHasMore = true;
+
+  for (let page = 0; page < maxPages && (filesHasMore || threadsHasMore); page++) {
+    const vars = ["-f", `query=${GRAPHQL_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${prNumber}`];
+    if (filesCursor) vars.push("-f", `filesCursor=${filesCursor}`);
+    if (threadsCursor) vars.push("-f", `threadsCursor=${threadsCursor}`);
+
+    const data = runGhGraphql<{ repository?: { pullRequest?: GraphqlPrPayload | null } }>(vars, hostname);
+    const pr = data?.repository?.pullRequest;
+    if (!pr) {
+      throw new Error(`PR #${prNumber} not found in ${owner}/${name}`);
+    }
+    if (!merged) merged = { ...pr };
+
+    if (filesHasMore) {
+      allFiles.push(...(pr.files?.nodes || []));
+      filesHasMore = Boolean(pr.files?.pageInfo?.hasNextPage);
+      filesCursor = pr.files?.pageInfo?.endCursor || null;
+      if (!filesCursor) filesHasMore = false;
+    }
+    if (threadsHasMore) {
+      allThreads.push(...(pr.reviewThreads?.nodes || []));
+      threadsHasMore = Boolean(pr.reviewThreads?.pageInfo?.hasNextPage);
+      threadsCursor = pr.reviewThreads?.pageInfo?.endCursor || null;
+      if (!threadsCursor) threadsHasMore = false;
+    }
   }
-  return pr;
+
+  return {
+    ...(merged || {}),
+    files: { nodes: allFiles },
+    reviewThreads: { nodes: allThreads },
+    truncated: { files: filesHasMore, reviewThreads: threadsHasMore },
+  };
+}
+
+export function replyToReviewThread({
+  threadId,
+  body,
+  hostname,
+}: {
+  threadId: string;
+  body: string;
+  hostname?: string;
+}): { id: string; url: string } {
+  const cleanThreadId = String(threadId || "").trim();
+  const cleanBody = String(body || "").trim();
+  if (!cleanThreadId) throw new Error("--thread-id is required to reply to a review thread.");
+  if (!cleanBody) throw new Error("--body must be a non-empty reply string.");
+
+  const data = runGhGraphql<{ addPullRequestReviewThreadReply?: { comment?: { id?: string; url?: string } } }>(
+    ["-f", `query=${REPLY_THREAD_MUTATION}`, "-f", `threadId=${cleanThreadId}`, "-f", `body=${cleanBody}`],
+    hostname
+  );
+  const comment = data?.addPullRequestReviewThreadReply?.comment;
+  if (!comment?.id) {
+    throw new Error(`Failed to post reply to review thread '${cleanThreadId}'.`);
+  }
+  return { id: comment.id, url: comment.url || "" };
 }
 
 export function formatPrReport(report: PrGateReport): string {
   const lines = [
     `PR #${report.number}: ${report.title}`,
-    `  State: ${report.state} | Mergeable: ${report.mergeable} | Conflict Branch: ${report.conflictTriggered}`,
+    `  State: ${report.state}${report.isDraft ? " (DRAFT)" : ""} | Mergeable: ${report.mergeable} | Review: ${report.reviewDecision} | Conflict Branch: ${report.conflictTriggered}`,
     `  Files: ${report.filesCount} | Frontend: ${report.isFrontend} (Non-Visual Exempt: ${report.nonVisualExempt})`,
-    `  AC Section: ${report.hasAc} | Screenshot: ${report.hasImage} | CI Failures: ${report.ciFailures.length}`,
+    `  AC Section: ${report.hasAc} | Screenshot: ${report.hasImage} | CI Failures: ${report.ciFailures.length} | CI Pending: ${report.ciPending.length}`,
     `  Review Threads: ${report.unresolvedThreads.length} unresolved / ${report.resolvedThreadsCount} resolved`,
   ];
   report.unresolvedThreads.forEach((th, idx) => {
     const loc = th.line ? `${th.path}:${th.line}` : th.path;
     const outdated = th.isOutdated ? " [outdated]" : "";
-    lines.push(`    Thread #${idx + 1} (${th.author} -> last:${th.lastAuthor}) @ ${loc}${outdated}: ${th.excerpt}`);
+    const idTag = th.threadId ? ` [id=${th.threadId}]` : "";
+    lines.push(`    Thread #${idx + 1} (${th.author} -> last:${th.lastAuthor}) @ ${loc}${outdated}${idTag}: ${th.excerpt}`);
   });
   for (const w of report.warnings) {
     lines.push(`  [GATE ${w.code} - ${w.branch}] ${w.message}`);

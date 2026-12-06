@@ -64,6 +64,14 @@ export interface OpenSpecInitLocalResult {
   excludeAdded: boolean;
 }
 
+export interface OpenSpecArchiveResult {
+  passed: boolean;
+  exitCode: number;
+  changeId: string;
+  raw: string;
+  report: unknown;
+}
+
 export function resolveOpenSpecBin(): string {
   const localBin = path.join(REPO_ROOT, "node_modules", ".bin", "openspec");
   if (fs.existsSync(localBin)) return localBin;
@@ -304,5 +312,57 @@ export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocal
     alreadyInitialized,
     excludePath,
     excludeAdded,
+  };
+}
+
+/**
+ * Archive a completed OpenSpec change using the bundled `@fission-ai/openspec` binary
+ * so target repositories never need a global `openspec` install or `npx` download.
+ */
+export function archiveOpenSpecChange(
+  projectDir: string,
+  changeId: string,
+  { skipSpecs = false }: { skipSpecs?: boolean } = {}
+): OpenSpecArchiveResult {
+  const root = path.resolve(projectDir);
+  const cleanId = String(changeId || "").trim();
+  if (!cleanId) {
+    throw new Error("Usage: pr-delivery openspec archive <changeId> [--project <dir>] [--skip-specs]");
+  }
+  if (!fs.existsSync(path.join(root, "openspec"))) {
+    throw new Error(`No openspec/ directory found in ${root}. Run 'pr-delivery openspec init-local' first.`);
+  }
+
+  const bin = resolveOpenSpecBin();
+  const args = ["archive", cleanId, "--yes", "--json"];
+  if (skipSpecs) args.push("--skip-specs");
+
+  let stdout = "";
+  let exitCode = 0;
+  try {
+    stdout = execFileSync(bin, args, {
+      cwd: root,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err: unknown) {
+    const e = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
+    exitCode = e.status || 1;
+    stdout = String(e.stdout || e.stderr || e.message || "");
+  }
+
+  let json: unknown = null;
+  try {
+    json = JSON.parse(stdout);
+  } catch {
+    json = null;
+  }
+
+  return {
+    passed: exitCode === 0,
+    exitCode,
+    changeId: cleanId,
+    raw: stdout.trim(),
+    report: json,
   };
 }

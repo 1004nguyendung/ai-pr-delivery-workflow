@@ -15,6 +15,7 @@ import {
   getActiveProfile,
   loadConfig,
   redactConfigForClient,
+  resolveProfileProjectDir,
   saveConfig,
   type DeliveryConfig,
 } from "./config-store.js";
@@ -111,10 +112,15 @@ export function listEvidenceRuns(evidenceRoot: string) {
           meta = null;
         }
       }
+      const video = files.includes("demo.mp4")
+        ? "demo.mp4"
+        : files.includes("demo.webm")
+          ? "demo.webm"
+          : null;
       return {
         runId: d.name,
         updatedAt: fs.statSync(dir).mtime.toISOString(),
-        video: files.find((f) => f === "demo.mp4" || f === "demo.webm") || null,
+        video,
         screenshots: files.filter((f) => f.endsWith(".png") || f.endsWith(".jpg")).sort(),
         meta,
         networkProof,
@@ -190,7 +196,7 @@ export function createConsoleServer({
         const cfg = loadConfig(configPath);
         const profile = getActiveProfile(cfg);
         const explicit = url.searchParams.get("project");
-        const projectDir = explicit || (profile.feCwd && fs.existsSync(profile.feCwd) ? profile.feCwd : repoRoot);
+        const projectDir = explicit || resolveProfileProjectDir(profile, repoRoot);
         return sendJson(res, 200, listOpenSpecChanges(projectDir));
       }
 
@@ -254,22 +260,35 @@ export function createConsoleServer({
         const stat = fs.statSync(filePath);
         const range = req.headers.range;
         if (range && (ext === ".webm" || ext === ".mp4")) {
-          const m = range.match(/bytes=(\d+)-(\d*)/);
+          const m = range.match(/^bytes=(\d+)-(\d*)$/);
           if (m) {
             const start = parseInt(m[1], 10);
             const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+            if (stat.size === 0 || Number.isNaN(start) || start >= stat.size || start > end) {
+              res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+              res.end();
+              return;
+            }
             res.writeHead(206, {
               "Content-Range": `bytes ${start}-${end}/${stat.size}`,
               "Accept-Ranges": "bytes",
               "Content-Length": end - start + 1,
               "Content-Type": mime,
             });
-            fs.createReadStream(filePath, { start, end }).pipe(res);
+            const stream = fs.createReadStream(filePath, { start, end });
+            stream.on("error", () => {
+              if (!res.writableEnded) res.end();
+            });
+            stream.pipe(res);
             return;
           }
         }
         res.writeHead(200, { "Content-Type": mime, "Content-Length": stat.size, "Accept-Ranges": "bytes" });
-        fs.createReadStream(filePath).pipe(res);
+        const stream = fs.createReadStream(filePath);
+        stream.on("error", () => {
+          if (!res.writableEnded) res.end();
+        });
+        stream.pipe(res);
         return;
       }
 
@@ -312,7 +331,13 @@ export function createConsoleServer({
 }
 
 export function startConsoleServer(port = 4310): Server {
-  const { server } = createConsoleServer();
+  const { server, runner } = createConsoleServer();
+  const shutdown = (): void => {
+    runner.stopAllRunningJobs();
+    server.close(() => process.exit(0));
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
   server.listen(port, "127.0.0.1", () => {
     console.log(`[OK] AI PR Delivery Local Control Console running at http://127.0.0.1:${port}`);
     console.log(`[INFO] Local-only bind (127.0.0.1). Config stored outside Git at: ${defaultConfigPath()}`);

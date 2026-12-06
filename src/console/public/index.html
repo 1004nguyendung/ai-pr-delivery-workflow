@@ -42,12 +42,12 @@
     <!-- PANEL 1: LIVE RUNNER, VIBE-CODE FLOW & OPENSPEC -->
     <section id="panel-runner" role="tabpanel" aria-labelledby="tab-runner">
       <div class="vibe-strip" aria-label="Vibe-code workflow guide">
-        <strong>Vibe-Code Flow:</strong>
+        <strong>Workflow Flow:</strong>
         <span>1. Điền 4 ô Env</span>
         <span class="sep">&rarr;</span>
-        <span>2. OpenSpec Validate</span>
+        <span>2. Chat AI <code>bug / task / epic / pr / qa</code> (Phase 0 Q&amp;A)</span>
         <span class="sep">&rarr;</span>
-        <span>3. Chat AI <code>skill pr-delivery</code></span>
+        <span>3. OpenSpec <code>init-local</code> &amp; <code>validate</code></span>
         <span class="sep">&rarr;</span>
         <span>4. Xem Video &amp; AC Board</span>
         <span class="sep">&rarr;</span>
@@ -65,13 +65,19 @@
             <div class="row-actions mt-sm">
               <select id="openspec-change-select" aria-label="Select OpenSpec change"></select>
               <button type="button" id="btn-run-openspec" class="btn btn-primary">Validate --strict</button>
+              <button type="button" id="btn-init-openspec" class="btn btn-secondary">Init Local</button>
+              <button type="button" id="btn-archive-openspec" class="btn btn-secondary">Archive</button>
               <button type="button" id="btn-refresh-openspec" class="btn btn-secondary">Refresh</button>
             </div>
           </div>
 
           <div class="action-group">
-            <h3>2. PR Intake &amp; Gate Check (GraphQL)</h3>
+            <h3>2. Backlog Ticket &amp; PR Intake (Phase 0 / Step 1)</h3>
             <div class="row-inputs">
+              <input id="run-ticket" type="text" placeholder="Backlog URL or KEY-123" />
+              <button type="button" id="btn-run-ticket" class="btn btn-secondary">Fetch Ticket</button>
+            </div>
+            <div class="row-inputs mt-sm">
               <input id="run-repo" type="text" placeholder="GitHub PR URL or owner/repo" />
               <input id="run-pr" type="number" min="1" placeholder="PR #" class="w-sm" />
               <label class="check-inline"><input id="run-strict" type="checkbox" checked /> Strict</label>
@@ -84,6 +90,7 @@
             <div class="row-actions">
               <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Verify</button>
               <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Demo</button>
+              <label class="check-inline"><input id="run-require-api" type="checkbox" checked /> Require API</label>
               <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed</label>
             </div>
           </div>
@@ -215,11 +222,17 @@
                 </label>
                 <label>
                   <span>Backlog API Key (stored 0600, masked)</span>
-                  <input id="f-backlogApiKey" type="password" autocomplete="off" placeholder="Paste API key (leave blank to keep)" />
+                  <div class="row-inputs">
+                    <input id="f-backlogApiKey" type="password" autocomplete="off" placeholder="Paste API key (leave blank to keep)" />
+                    <button type="button" id="btn-clear-backlog-key" class="btn btn-secondary btn-sm">Clear</button>
+                  </div>
                 </label>
                 <label class="span-2">
-                  <span>Slack Error Alert Webhook URL (local-only)</span>
-                  <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/..." />
+                  <span>Slack Error Alert Webhook URL (stored 0600, masked)</span>
+                  <div class="row-inputs">
+                    <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/..." />
+                    <button type="button" id="btn-clear-webhook" class="btn btn-secondary btn-sm">Clear</button>
+                  </div>
                 </label>
               </div>
             </details>

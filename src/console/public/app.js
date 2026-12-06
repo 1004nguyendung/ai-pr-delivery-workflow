@@ -116,14 +116,18 @@ function populateEnvForm() {
   $("f-verifyScript").value = p.verifyScript;
   $("f-evidenceRoot").value = state.config.evidenceRoot;
   $("f-usageLogFile").value = state.config.usageLogFile;
-  $("f-webhookUrl").value = state.config.webhookUrl;
+  const whInput = $("f-webhookUrl");
+  whInput.value = "";
+  whInput.placeholder = state.config.webhookUrlSet
+    ? "Saved securely (leave blank to keep)"
+    : "https://hooks.slack.com/services/... (stored 0600)";
   $("f-backlogSpaceHost").value = state.config.integrations?.backlogSpaceHost || "";
   const bkInput = $("f-backlogApiKey");
   bkInput.value = "";
   bkInput.placeholder = state.config.integrations?.backlogApiKeySet
     ? "Saved securely (leave blank to keep)"
     : "Paste Backlog API key (stored 0600)";
-  if (!$("run-repo").value && p.repo) $("run-repo").value = p.repo;
+  $("run-repo").value = p.repo || "";
 }
 
 function collectFormIntoConfig() {
@@ -144,11 +148,13 @@ function collectFormIntoConfig() {
   state.config.evidenceRoot = $("f-evidenceRoot").value.trim();
   state.config.usageLogFile = $("f-usageLogFile").value.trim();
   state.config.webhookUrl = $("f-webhookUrl").value.trim();
+  delete state.config.clearWebhookUrl;
   state.config.integrations = {
     ...(state.config.integrations || {}),
     backlogSpaceHost: $("f-backlogSpaceHost").value.trim(),
     backlogApiKey: $("f-backlogApiKey").value.trim(),
   };
+  delete state.config.integrations.clearBacklogApiKey;
 }
 
 async function loadConfig() {
@@ -185,9 +191,36 @@ $("btn-save-config").addEventListener("click", async () => {
   }
 });
 
+$("btn-clear-backlog-key").addEventListener("click", async () => {
+  try {
+    collectFormIntoConfig();
+    state.config.integrations.backlogApiKey = "";
+    state.config.integrations.clearBacklogApiKey = true;
+    await persistConfig("Cleared saved Backlog API key.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-clear-webhook").addEventListener("click", async () => {
+  try {
+    collectFormIntoConfig();
+    state.config.webhookUrl = "";
+    state.config.clearWebhookUrl = true;
+    await persistConfig("Cleared saved Slack Webhook URL.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
 $("btn-new-profile").addEventListener("click", async () => {
-  const idx = state.config.profiles.length + 1;
-  const id = `project-${idx}`;
+  const existingIds = new Set(state.config.profiles.map((p) => p.id));
+  let idx = state.config.profiles.length + 1;
+  let id = `project-${idx}`;
+  while (existingIds.has(id)) {
+    idx += 1;
+    id = `project-${idx}`;
+  }
   state.config.profiles.push({
     id, name: `Project ${idx}`, repo: "", envMode: "fe-local-be-dev",
     feUrl: "", beUrl: "", feHealthUrl: "", beHealthUrl: "",
@@ -205,6 +238,23 @@ $("btn-delete-profile").addEventListener("click", async () => {
   await persistConfig(`Deleted profile '${active.name}'`);
 });
 
+function renderOpenSpecSummary() {
+  const box = $("openspec-summary");
+  const data = state.openspec;
+  if (!data) return;
+  if (!data.initialized) {
+    box.textContent = `No openspec/ folder in ${data.projectDir}. Click 'Init Local' (adds openspec/ to .git/info/exclude — zero team impact).`;
+    return;
+  }
+  if (data.changes.length === 0) {
+    box.textContent = `OpenSpec active (${data.mainSpecsCount} main specs) — no open changes.`;
+    return;
+  }
+  const selectedId = $("openspec-change-select").value;
+  const chosen = data.changes.find((c) => c.id === selectedId) || data.changes[0];
+  box.textContent = `Active: ${chosen.id} — Tasks ${chosen.tasks.done}/${chosen.tasks.total} (${chosen.tasks.pct}%) · ${chosen.scenariosCount} Scenarios`;
+}
+
 // OpenSpec Workspace Loader
 async function loadOpenSpec() {
   const box = $("openspec-summary");
@@ -214,11 +264,11 @@ async function loadOpenSpec() {
     state.openspec = data;
     sel.innerHTML = "";
     if (!data.initialized) {
-      box.textContent = `No openspec/ folder in ${data.projectDir}. Run 'npx openspec init' to enable Spec-Driven Development.`;
       const opt = document.createElement("option");
       opt.value = "";
       opt.textContent = "(not initialized)";
       sel.appendChild(opt);
+      renderOpenSpecSummary();
       return;
     }
     const allOpt = document.createElement("option");
@@ -231,20 +281,27 @@ async function loadOpenSpec() {
       opt.textContent = `${c.id} (${c.tasks.done}/${c.tasks.total} tasks · ${c.scenariosCount} ACs)`;
       sel.appendChild(opt);
     }
-    if (data.changes.length === 0) {
-      box.textContent = `OpenSpec active (${data.mainSpecsCount} main specs) — no open changes.`;
-    } else {
-      const first = data.changes[0];
-      box.textContent = `Active: ${first.id} — Tasks ${first.tasks.done}/${first.tasks.total} (${first.tasks.pct}%) · ${first.scenariosCount} Scenarios`;
-    }
+    renderOpenSpecSummary();
   } catch (err) {
     box.textContent = `OpenSpec check error: ${err.message}`;
   }
 }
 
+$("openspec-change-select").addEventListener("change", renderOpenSpecSummary);
 $("btn-refresh-openspec").addEventListener("click", loadOpenSpec);
 $("btn-run-openspec").addEventListener("click", () => {
   triggerAction("openspec-validate", { changeId: $("openspec-change-select").value });
+});
+$("btn-init-openspec").addEventListener("click", () => {
+  triggerAction("openspec-init-local", {});
+});
+$("btn-archive-openspec").addEventListener("click", () => {
+  const changeId = $("openspec-change-select").value;
+  if (!changeId) {
+    showToast("Select a specific OpenSpec change from the dropdown before archiving.", true);
+    return;
+  }
+  triggerAction("openspec-archive", { changeId });
 });
 
 // Health Check
@@ -374,7 +431,16 @@ function attachToJob(jobId) {
     if (currentJob.evidenceRunId && currentJob.status === "passed") {
       showToast("Verification passed! Click 'Open Visual Board' to inspect video & AC cards.");
     }
+    if (currentJob.action === "openspec-init-local" || currentJob.action === "openspec-archive") {
+      loadOpenSpec();
+    }
   });
+
+  es.onerror = () => {
+    es.close();
+    if (state.eventSource === es) state.eventSource = null;
+    refreshJobs().catch(() => {});
+  };
 }
 
 async function refreshJobs() {
@@ -396,8 +462,9 @@ async function triggerAction(action, params = {}) {
   }
 }
 
+$("btn-run-ticket").addEventListener("click", () => triggerAction("ticket-fetch", { ticket: $("run-ticket").value.trim() }));
 $("btn-run-intake").addEventListener("click", () => triggerAction("pr-intake", { repo: $("run-repo").value.trim(), prNumber: $("run-pr").value.trim(), strict: $("run-strict").checked }));
-$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked }));
+$("btn-run-verify").addEventListener("click", () => triggerAction("visual-verify-run", { headed: $("run-headed").checked, requireApiCalls: $("run-require-api").checked }));
 $("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
 $("btn-run-sec").addEventListener("click", () => triggerAction("security-scan", { staged: false }));
 $("btn-run-sec-staged").addEventListener("click", () => triggerAction("security-scan", { staged: true }));

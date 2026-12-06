@@ -15,12 +15,25 @@ import { fileURLToPath } from "node:url";
 import {
   loadConfig,
   redactConfigForClient,
+  resolveProfileProjectDir,
   saveConfig,
   validateAndNormalizeConfig,
 } from "../src/console/config-store.js";
-import { createConsoleServer, isAllowedLocalRequest, resolveSafeEvidenceFile } from "../src/console/server.js";
-import { auditNetworkOrigin, EnvOrchestrator, recommendEnvMode, validateEnvConfig } from "../src/env-orchestrator.js";
 import {
+  createConsoleServer,
+  isAllowedLocalRequest,
+  listEvidenceRuns,
+  resolveSafeEvidenceFile,
+} from "../src/console/server.js";
+import {
+  auditNetworkOrigin,
+  EnvOrchestrator,
+  isLocalUrl,
+  recommendEnvMode,
+  validateEnvConfig,
+} from "../src/env-orchestrator.js";
+import {
+  archiveOpenSpecChange,
   initOpenSpecLocal,
   listOpenSpecChanges,
   scaffoldFromOpenSpecChange,
@@ -45,7 +58,13 @@ import {
   splitMarkdownRow,
   validateLogEntry,
 } from "../src/usage-log.js";
-import { buildEvidenceTableMarkdown, buildSrt, formatSrtTime, sanitizeNetworkEntry } from "../src/visual-driver.js";
+import {
+  buildEvidenceTableMarkdown,
+  buildSrt,
+  formatSrtTime,
+  sanitizeNavigationUrl,
+  sanitizeNetworkEntry,
+} from "../src/visual-driver.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Compiled location is dist/tests/all.test.js -> 2 levels up is repository root
@@ -525,5 +544,271 @@ test("Unified CLI --help works cleanly", () => {
   const help = execFileSync("node", [CLI, "--help"], { encoding: "utf-8" });
   assert.match(help, /pr-delivery ticket/);
   assert.match(help, /pr-delivery intake/);
+  assert.match(help, /pr-delivery reply/);
+  assert.match(help, /pr-delivery openspec.*archive/);
   assert.match(help, /pr-delivery console/);
+});
+
+// --- 6. Audit Hardening Regressions (v2.3.1) ---
+test("Regression (v2.3.1): IPv6 loopback, strict local port origin, deployed origin, nav URL sanitization & stdout pipe drain", async () => {
+  assert.equal(isLocalUrl("http://[::1]:8080"), true);
+  assert.equal(isLocalUrl("http://127.0.0.1:8080"), true);
+  assert.equal(isLocalUrl("https://dev.example.com"), false);
+
+  // Wrong local port in fullstack-local MUST fail
+  const wrongLocalPort = auditNetworkOrigin(
+    [{ method: "GET", origin: "http://localhost:9999", pathname: "/api/items", isApi: true, status: 200 }],
+    { envMode: "fullstack-local", expectedApiOrigin: "http://localhost:8080", feOrigin: "http://localhost:5173" }
+  );
+  assert.equal(wrongLocalPort.originValid, false);
+
+  // Loopback alias on the EXACT same port MUST pass
+  const samePortAlias = auditNetworkOrigin(
+    [{ method: "GET", origin: "http://127.0.0.1:8080", pathname: "/api/items", isApi: true, status: 200 }],
+    { envMode: "fullstack-local", expectedApiOrigin: "http://localhost:8080", feOrigin: "http://localhost:5173" }
+  );
+  assert.equal(samePortAlias.originValid, true);
+
+  // Deployed mode MUST also reject unexpected backend origins
+  const deployedBad = auditNetworkOrigin(
+    [{ method: "POST", origin: "https://rogue-backend.example.net", pathname: "/api/x", isApi: true, status: 200 }],
+    { envMode: "deployed", expectedApiOrigin: "https://app.example.com", feOrigin: "https://app.example.com" }
+  );
+  assert.equal(deployedBad.originValid, false);
+
+  // Navigation URL sanitization strips query/tokens/hash
+  const cleanNav = sanitizeNavigationUrl("https://app.example.com/oauth/callback?code=SECRET_123&state=abc#tok");
+  assert.equal(cleanNav, "https://app.example.com/oauth/callback");
+  assert.equal(cleanNav.includes("SECRET_123"), false);
+
+  // Heavy stdout output (>128KB) from spawned child MUST NOT deadlock
+  const orch = new EnvOrchestrator({ envMode: "fullstack-local", feUrl: "http://127.0.0.1:5173", beUrl: "http://127.0.0.1:8080" });
+  try {
+    const child = orch._spawn(`node -e 'process.stdout.write("x".repeat(200000));'`, { label: "STDOUT-FLOOD" });
+    const exitCode = await new Promise<number | null>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Child deadlocked on stdout pipe!")), 4000);
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(exitCode, 0);
+  } finally {
+    await orch.teardown();
+  }
+});
+
+test("Regression (v2.3.1): PR Intake catches GHES URLs, CI_PENDING, CHANGES_REQUESTED & preserves threadId/lastComment", () => {
+  assert.deepEqual(parsePrTarget("https://git.corp.local/team/api/pull/77"), {
+    owner: "team",
+    name: "api",
+    prNumber: 77,
+    hostname: "git.corp.local",
+  });
+
+  const pendingCi = evaluatePrGates(
+    makePr({
+      checks: [{ name: "ci-build", status: "IN_PROGRESS", conclusion: null }],
+    })
+  );
+  assert.equal(pendingCi.gatePassed, false);
+  assert.equal(pendingCi.ciPending.length, 1);
+  assert.ok(pendingCi.warnings.some((w) => w.code === "CI_PENDING"));
+
+  const changesRequested = evaluatePrGates({
+    ...makePr(),
+    reviewDecision: "CHANGES_REQUESTED",
+  });
+  assert.equal(changesRequested.gatePassed, false);
+  assert.ok(changesRequested.warnings.some((w) => w.code === "CHANGES_REQUESTED"));
+
+  const { unresolved } = extractReviewThreads({
+    reviewThreads: {
+      nodes: [
+        {
+          id: "PRRT_kwDO_test123",
+          isResolved: false,
+          isOutdated: false,
+          path: "src/index.ts",
+          line: 12,
+          comments: {
+            totalCount: 14,
+            nodes: [{ author: { login: "alice" }, body: "Fix edge case" }],
+          },
+          lastComment: {
+            nodes: [{ author: { login: "bob" } }],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(unresolved[0].threadId, "PRRT_kwDO_test123");
+  assert.equal(unresolved[0].commentCount, 14);
+  assert.equal(unresolved[0].lastAuthor, "bob");
+});
+
+test("Regression (v2.3.1): Security Scan reports exact staged line numbers, scans external tests/, respects .gitignore & detects new patterns", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sec-v231-"));
+  const logFile = path.join(tmp, "auto-fail.md");
+  try {
+    execFileSync("git", ["-C", tmp, "init", "-q"]);
+    fs.writeFileSync(path.join(tmp, ".gitignore"), ".env\n");
+    const fakeKey = "sk_live_" + "AbCdEf1234567890".repeat(2);
+    // Gitignored .env should NOT fail scanDirectory
+    fs.writeFileSync(path.join(tmp, ".env"), `STRIPE=${fakeKey}\n`);
+    assert.equal(scanDirectory(tmp).passed, true);
+
+    // External repo tests/ file WITH secret at line 4 MUST be caught with exact line=4
+    fs.mkdirSync(path.join(tmp, "tests"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "tests", "fixture.ts"),
+      `// line 1\n// line 2\n// line 3\nconst key = "${fakeKey}";\n`
+    );
+    execFileSync("git", ["-C", tmp, "add", "tests/fixture.ts"]);
+    const staged = scanStagedDiff(tmp);
+    assert.equal(staged.passed, false);
+    assert.equal(staged.findings[0].file, "tests/fixture.ts");
+    assert.equal(staged.findings[0].line, 4);
+
+    // New patterns: Slack webhook & DB URL with credentials
+    const fakeSlack = "https://hooks.slack.com/services/T12345678/B12345678/" + "A1b2C3d4E5f6G7h8I9";
+    assert.ok(scanTextForSecrets(fakeSlack, "cfg.ts").some((f) => f.rule === "Slack Webhook URL"));
+    assert.ok(
+      scanTextForSecrets("postgres://admin:supersecret99@db.prod.local:5432/app", "db.ts").some(
+        (f) => f.rule === "Database URL with Credentials"
+      )
+    );
+
+    // Branch 3 auto-log on failure via CLI
+    assert.throws(() =>
+      execFileSync(
+        "node",
+        [CLI, "security", "--staged", "--auto-log-task", "TASK-SEC-1", "--log-file", logFile, tmp],
+        { stdio: ["ignore", "pipe", "pipe"] }
+      )
+    );
+    assert.equal(fs.existsSync(logFile), true);
+    const parsed = parseUsageLog(fs.readFileSync(logFile, "utf-8"));
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0].task, "TASK-SEC-1");
+    assert.equal(parsed.rows[0].status, "FAIL");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.3.1): Console redacts webhookUrl, handles invalid HTTP Range 416, prefers demo.mp4 & supports beCwd fallback", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-v231-"));
+  const cfgPath = path.join(tmp, "config.json");
+  const evRoot = path.join(tmp, "evidence");
+  const runDir = path.join(evRoot, "run-1");
+  const beDir = path.join(tmp, "backend-repo");
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(beDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "demo.webm"), Buffer.from("webmdata"));
+  fs.writeFileSync(path.join(runDir, "demo.mp4"), Buffer.from("mp4data123"));
+  fs.writeFileSync(path.join(runDir, "empty.mp4"), Buffer.alloc(0));
+
+  const saved = saveConfig(
+    {
+      evidenceRoot: evRoot,
+      webhookUrl: "https://hooks.slack.com/services/T000/B000/SECRET_TEST_TOKEN_1234",
+      integrations: { backlogSpaceHost: "demo.backlog.com", backlogApiKey: "secret_bk_key_001" },
+    },
+    cfgPath
+  );
+  const redacted = redactConfigForClient(saved);
+  assert.equal(redacted.webhookUrl, "");
+  assert.equal(redacted.webhookUrlSet, true);
+  assert.equal(redacted.integrations.backlogApiKey, "");
+  assert.equal(redacted.integrations.backlogApiKeySet, true);
+
+  // Blank save preserves both secrets; clear flags erase them
+  const preserved = saveConfig({ evidenceRoot: evRoot, webhookUrl: "", integrations: { backlogSpaceHost: "demo.backlog.com", backlogApiKey: "" } }, cfgPath);
+  assert.match(preserved.webhookUrl, /SECRET_TEST_TOKEN_1234/);
+  assert.equal(preserved.integrations.backlogApiKey, "secret_bk_key_001");
+
+  const cleared = saveConfig(
+    {
+      evidenceRoot: evRoot,
+      webhookUrl: "",
+      clearWebhookUrl: true,
+      integrations: { backlogSpaceHost: "demo.backlog.com", backlogApiKey: "", clearBacklogApiKey: true },
+    },
+    cfgPath
+  );
+  assert.equal(cleared.webhookUrl, "");
+  assert.equal(cleared.integrations.backlogApiKey, "");
+
+  // Prefer demo.mp4 over demo.webm
+  const runs = listEvidenceRuns(evRoot);
+  assert.equal(runs[0].video, "demo.mp4");
+
+  // BE-only profile directory fallback
+  assert.equal(
+    resolveProfileProjectDir({ ...saved.profiles[0], feCwd: "", beCwd: beDir }, tmp),
+    beDir
+  );
+
+  // HTTP Range 416 guard on out-of-bounds and empty video files
+  const { server } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const oob = await fetch(`${base}/api/evidence-file?run=run-1&file=demo.mp4`, {
+      headers: { Range: "bytes=99999-" },
+    });
+    assert.equal(oob.status, 416);
+
+    const emptyRange = await fetch(`${base}/api/evidence-file?run=run-1&file=empty.mp4`, {
+      headers: { Range: "bytes=0-10" },
+    });
+    assert.equal(emptyRange.status, 416);
+
+    const validRange = await fetch(`${base}/api/evidence-file?run=run-1&file=demo.mp4`, {
+      headers: { Range: "bytes=0-3" },
+    });
+    assert.equal(validRange.status, 206);
+    assert.equal(await validRange.text(), "mp4d");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.3.1): OpenSpec parser handles RENAMED/BUT & archiveOpenSpecChange archives cleanly", () => {
+  const scenarios = parseOpenSpec(`## RENAMED Requirements
+### Requirement: Renamed Rule
+#### Scenario: Handles BUT step
+- **GIVEN** a precondition
+- **WHEN** action happens
+- **THEN** outcome occurs
+- **BUT** side effect does not happen
+`);
+  assert.equal(scenarios.length, 1);
+  assert.equal(scenarios[0].changeType, "RENAMED");
+  assert.equal(scenarios[0].steps.some((s) => s.keyword === "BUT"), true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "os-archive-"));
+  try {
+    execFileSync("git", ["-C", tmp, "init", "-q"]);
+    initOpenSpecLocal(tmp);
+    const chDir = path.join(tmp, "openspec", "changes", "sample-arch");
+    fs.mkdirSync(path.join(chDir, "specs", "core"), { recursive: true });
+    fs.writeFileSync(path.join(chDir, "proposal.md"), "# Sample Archive\n\n## Why\nTest archive.\n");
+    fs.writeFileSync(path.join(chDir, "tasks.md"), "- [x] Done\n");
+    fs.writeFileSync(
+      path.join(chDir, "specs", "core", "spec.md"),
+      "## ADDED Requirements\n\n### Requirement: Sample Behavior\nThe system SHALL work.\n\n#### Scenario: Works\n- **WHEN** invoked\n- **THEN** succeeds\n"
+    );
+
+    const res = archiveOpenSpecChange(tmp, "sample-arch");
+    assert.equal(res.passed, true, `archive failed: ${res.raw}`);
+    assert.equal(fs.existsSync(chDir), false);
+    const archiveEntries = fs.readdirSync(path.join(tmp, "openspec", "changes", "archive"));
+    assert.ok(archiveEntries.some((e) => e.includes("sample-arch")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

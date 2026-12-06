@@ -38,6 +38,8 @@ export interface DeliveryConfig {
   evidenceRoot: string;
   usageLogFile: string;
   webhookUrl: string;
+  webhookUrlSet?: boolean;
+  clearWebhookUrl?: boolean;
   integrations: IntegrationsConfig;
   profiles: ProjectProfile[];
   updatedAt?: string;
@@ -142,6 +144,10 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
 export function redactConfigForClient(cfg: DeliveryConfig): DeliveryConfig {
   const clone = structuredClone(cfg);
   const hasKey = Boolean(clone?.integrations?.backlogApiKey);
+  const hasWebhook = Boolean(clone?.webhookUrl);
+  clone.webhookUrl = "";
+  clone.webhookUrlSet = hasWebhook;
+  delete clone.clearWebhookUrl;
   clone.integrations = {
     backlogSpaceHost: clone?.integrations?.backlogSpaceHost || "",
     backlogApiKey: "",
@@ -177,6 +183,12 @@ export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configP
           backlogApiKey: existingKey,
         };
       }
+      const existingWebhook = String(existing?.webhookUrl || "").trim();
+      const incomingWebhook = String(merged?.webhookUrl || "").trim();
+      const shouldClearWebhook = Boolean(merged?.clearWebhookUrl);
+      if (!incomingWebhook && !shouldClearWebhook && existingWebhook) {
+        merged.webhookUrl = existingWebhook;
+      }
     } catch {
       // ignore corrupted existing file
     }
@@ -197,4 +209,10 @@ export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configP
 
 export function getActiveProfile(config: DeliveryConfig): ProjectProfile {
   return config.profiles.find((p) => p.id === config.activeProfileId) || config.profiles[0];
+}
+
+export function resolveProfileProjectDir(profile: ProjectProfile, fallbackDir: string): string {
+  if (profile.feCwd && fs.existsSync(profile.feCwd)) return profile.feCwd;
+  if (profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
+  return fallbackDir;
 }

@@ -54,9 +54,11 @@ interface OverlayWindow extends Window {
 
 function findPlaywrightFfmpeg(): string | null {
   const roots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
     path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
     path.join(os.homedir(), ".cache", "ms-playwright"),
-  ];
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "ms-playwright") : null,
+  ].filter((r): r is string => Boolean(r));
   for (const r of roots) {
     if (!fs.existsSync(r)) continue;
     for (const d of fs.readdirSync(r)) {
@@ -68,6 +70,11 @@ function findPlaywrightFfmpeg(): string | null {
     }
   }
   return null;
+}
+
+export function sanitizeNavigationUrl(rawUrl: string): string {
+  const u = new URL(rawUrl);
+  return `${u.origin}${u.pathname}`;
 }
 
 export function formatSrtTime(ms: number): string {
@@ -276,6 +283,7 @@ export class VisualVerifyDriver {
   private stepIndex = 0;
   private cues: SubtitleCue[] = [];
   private captures: AcCapture[] = [];
+  private usedCaptureFiles = new Set<string>();
   private networkLog: NetworkLogEntry[] = [];
   private navigatedUrls: string[] = [];
 
@@ -310,7 +318,7 @@ export class VisualVerifyDriver {
         const url = req.url();
         if (url.startsWith("http://") || url.startsWith("https://")) {
           if (req.isNavigationRequest() && req.frame() === this.page.mainFrame()) {
-            this.navigatedUrls.push(url);
+            this.navigatedUrls.push(sanitizeNavigationUrl(url));
           }
           this.networkLog.push(sanitizeNetworkEntry(req, res));
         }
@@ -417,7 +425,14 @@ export class VisualVerifyDriver {
     await this.highlight(locator, boxLabel || `[${acId}] ${passed ? "✓" : "✗"}`);
     await this.page.waitForTimeout(280);
     const videoTimeSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 100) / 10);
-    const safeName = `${acId.replace(/[^A-Za-z0-9_-]+/g, "_")}.png`;
+    const baseName = acId.replace(/[^A-Za-z0-9_-]+/g, "_") || "AC";
+    let safeName = `${baseName}.png`;
+    let suffix = 2;
+    while (this.usedCaptureFiles.has(safeName)) {
+      safeName = `${baseName}_${suffix}.png`;
+      suffix += 1;
+    }
+    this.usedCaptureFiles.add(safeName);
     const filePath = path.join(this.outDir, safeName);
     await this.page.screenshot({ path: filePath, fullPage: false });
     this.captures.push({ acId, caption, passed, filePath, relativePath: safeName, videoTimeSec });
@@ -427,10 +442,21 @@ export class VisualVerifyDriver {
 
   async finalize(
     context: BrowserContext,
-    { strictOrigin = true, requireApiCalls = false }: { strictOrigin?: boolean; requireApiCalls?: boolean } = {}
+    {
+      strictOrigin = true,
+      requireApiCalls = false,
+      failOn5xx = true,
+      failOnFailedAc = true,
+    }: {
+      strictOrigin?: boolean;
+      requireApiCalls?: boolean;
+      failOn5xx?: boolean;
+      failOnFailedAc?: boolean;
+    } = {}
   ): Promise<VisualVerifyFinalizeResult> {
     console.log("[PHASE] Finalizing artifacts & auditing backend origin");
     const endMs = Date.now() - this.startedAt;
+    const durationSec = Math.max(0, Math.round((endMs / 1000) * 10) / 10);
     if (this.cues.length > 0 && this.cues[this.cues.length - 1].endMs === null) {
       this.cues[this.cues.length - 1].endMs = endMs + 500;
     }
@@ -471,8 +497,15 @@ export class VisualVerifyDriver {
           ["-y", "-i", targetWebm, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "22", targetMp4],
           { stdio: "ignore" }
         );
-        finalVideoFile = "demo.mp4";
-        convertedMp4 = true;
+        if (fs.existsSync(targetMp4) && fs.statSync(targetMp4).size > 0) {
+          finalVideoFile = "demo.mp4";
+          convertedMp4 = true;
+          try {
+            if (fs.existsSync(targetWebm)) fs.unlinkSync(targetWebm);
+          } catch {
+            // keep webm if unlink fails
+          }
+        }
       } catch {
         convertedMp4 = false;
       }
@@ -493,7 +526,6 @@ export class VisualVerifyDriver {
       }
     }
 
-    const durationSec = Math.round(((Date.now() - this.startedAt) / 1000) * 10) / 10;
     const evidenceMeta = {
       title: this.title,
       generatedAt: new Date().toISOString(),
@@ -555,6 +587,17 @@ export class VisualVerifyDriver {
       throw new Error(
         `[BLOCKED] Backend origin mismatch in mode '${this.envMeta?.envMode}'! Expected '${this.envMeta?.expectedApiOrigin}', got: ${bad}`
       );
+    }
+
+    if (failOn5xx && networkAudit && networkAudit.serverErrors.length > 0) {
+      const errs = networkAudit.serverErrors.map((c) => `${c.method} ${c.pathname} (${c.status})`).join(", ");
+      throw new Error(`[BLOCKED] Backend 5xx server error(s) observed during visual verification: ${errs}`);
+    }
+
+    const failedCaptures = this.captures.filter((c) => !c.passed);
+    if (failOnFailedAc && failedCaptures.length > 0) {
+      const ids = failedCaptures.map((c) => c.acId).join(", ");
+      throw new Error(`[BLOCKED] ${failedCaptures.length} AC capture(s) marked FAILED: ${ids}`);
     }
 
     return {

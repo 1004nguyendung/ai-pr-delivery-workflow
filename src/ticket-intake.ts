@@ -55,6 +55,7 @@ export interface NormalizedTicket {
   attachments?: TicketAttachment[];
   childIssues?: TicketChildIssue[];
   comments?: TicketComment[];
+  commentsTruncated?: boolean;
 }
 
 interface BacklogApiIssue {
@@ -190,31 +191,126 @@ async function backlogGetJson<T>(
   return (await res.json()) as T;
 }
 
+async function fetchAllBacklogComments(
+  spaceOrigin: string,
+  issueKey: string,
+  apiKey: string,
+  maxPages = 5
+): Promise<{ comments: BacklogApiComment[]; truncated: boolean }> {
+  const all: BacklogApiComment[] = [];
+  const seenIds = new Set<number>();
+  let minId: number | undefined;
+  let truncated = false;
+  const pageSize = 100;
+
+  for (let page = 0; page < maxPages; page++) {
+    const params: Record<string, string | number> = { count: pageSize, order: "asc" };
+    if (minId !== undefined) params.minId = minId;
+    const batch = await backlogGetJson<BacklogApiComment[]>(
+      spaceOrigin,
+      `/api/v2/issues/${encodeURIComponent(issueKey)}/comments`,
+      apiKey,
+      params
+    );
+    if (!Array.isArray(batch) || batch.length === 0) break;
+
+    let added = 0;
+    let lastId: number | undefined;
+    for (const c of batch) {
+      if (typeof c.id === "number") {
+        lastId = c.id;
+        if (seenIds.has(c.id)) continue;
+        seenIds.add(c.id);
+      }
+      all.push(c);
+      added += 1;
+    }
+
+    if (batch.length < pageSize || added === 0 || lastId === undefined) break;
+    minId = lastId + 1;
+    if (page === maxPages - 1) truncated = true;
+  }
+
+  return { comments: all, truncated };
+}
+
+export async function postBacklogComment(
+  target: BacklogTarget,
+  apiKey: string,
+  content: string
+): Promise<{ id: number | null; created: string; url: string }> {
+  const bodyText = String(content || "").trim();
+  if (!bodyText) {
+    throw new Error("Backlog comment content must not be empty.");
+  }
+  const apiPath = `/api/v2/issues/${encodeURIComponent(target.issueKey)}/comments`;
+  const url = new URL(`${target.spaceOrigin}${apiPath}`);
+  url.searchParams.set("apiKey", apiKey);
+
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ content: bodyText }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    throw new Error(`Backlog request failed for ${apiPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errJson = (await res.json()) as { errors?: Array<{ message: string }> };
+      detail = errJson?.errors?.map((e) => e.message).join("; ") || "";
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new Error(`Backlog API HTTP ${res.status} on ${apiPath}${detail ? `: ${detail}` : ""}`);
+  }
+
+  const created = (await res.json()) as { id?: number; created?: string };
+  const id = typeof created.id === "number" ? created.id : null;
+  return {
+    id,
+    created: created.created || "",
+    url: id ? `${target.spaceOrigin}/view/${target.issueKey}#comment-${id}` : `${target.spaceOrigin}/view/${target.issueKey}`,
+  };
+}
+
 export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string): Promise<NormalizedTicket> {
   const { spaceOrigin, issueKey } = target;
-  const [issue, rawComments] = await Promise.all([
+  const [issue, commentPage] = await Promise.all([
     backlogGetJson<BacklogApiIssue>(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}`, apiKey),
-    backlogGetJson<BacklogApiComment[]>(spaceOrigin, `/api/v2/issues/${encodeURIComponent(issueKey)}/comments`, apiKey, {
-      count: 50,
-      order: "asc",
-    }),
+    fetchAllBacklogComments(spaceOrigin, issueKey, apiKey),
   ]);
+  const rawComments = commentPage.comments;
 
   let childIssues: TicketChildIssue[] = [];
   if (issue?.id) {
     try {
-      const kids = await backlogGetJson<BacklogApiIssue[]>(spaceOrigin, "/api/v2/issues", apiKey, {
-        "parentIssueId[]": [issue.id],
-        count: 50,
-      });
-      if (Array.isArray(kids)) {
-        childIssues = kids.map((k) => ({
-          issueKey: k.issueKey || "",
-          summary: k.summary || "",
-          issueType: k.issueType?.name || "",
-          status: k.status?.name || "",
-          assignee: k.assignee?.name || "Unassigned",
-        }));
+      const pageSize = 100;
+      for (let page = 0; page < 2; page++) {
+        const kids = await backlogGetJson<BacklogApiIssue[]>(spaceOrigin, "/api/v2/issues", apiKey, {
+          "parentIssueId[]": [issue.id],
+          count: pageSize,
+          offset: page * pageSize,
+        });
+        if (!Array.isArray(kids) || kids.length === 0) break;
+        for (const k of kids) {
+          childIssues.push({
+            issueKey: k.issueKey || "",
+            summary: k.summary || "",
+            issueType: k.issueType?.name || "",
+            status: k.status?.name || "",
+            assignee: k.assignee?.name || "Unassigned",
+          });
+        }
+        if (kids.length < pageSize) break;
       }
     } catch {
       childIssues = [];
@@ -262,6 +358,7 @@ export async function fetchBacklogTicket(target: BacklogTarget, apiKey: string):
     })),
     childIssues,
     comments,
+    commentsTruncated: commentPage.truncated,
   };
 }
 
@@ -290,7 +387,8 @@ export function formatTicketMarkdown(ticket: Partial<NormalizedTicket> & { issue
   }
 
   if (ticket.comments?.length) {
-    lines.push("", `## Comments (${ticket.comments.length})`);
+    const truncNote = ticket.commentsTruncated ? " — truncated at safety cap" : "";
+    lines.push("", `## Comments (${ticket.comments.length}${truncNote})`);
     for (const c of ticket.comments) {
       lines.push(`### ${c.author} (${c.created})`);
       if (c.content) lines.push(c.content);

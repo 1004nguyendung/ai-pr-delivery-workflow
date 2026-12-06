@@ -16,7 +16,7 @@ description: >-
 Resolve relative paths from this skill's repository root (`../../rules/`, `../../prompts/`, `../../bin/pr-delivery.mjs`):
 - **Phase 0 & Step 1 Rules:** `rules/engineering-rules.md` (R1–R3, R5) + `rules/ac-evidence-rules.md` (E1) + `rules/openspec-verify-rules.md` (O1 when `openspec/` exists)
 - **Step 2 Rules:** `rules/engineering-rules.md` (R3, R5)
-- **Step 3 Rules:** `rules/adversarial-review-rules.md` (Lenses 1–3) + `rules/ac-evidence-rules.md` (E2, E4) + `rules/openspec-verify-rules.md` (O2–O3)
+- **Step 3 Rules:** `rules/adversarial-review-rules.md` (Rules 1–4) + `rules/ac-evidence-rules.md` (E2, E4) + `rules/openspec-verify-rules.md` (O2–O4)
 - **Step 4 Rules:** `rules/engineering-rules.md` (R4, R5) + `rules/ac-evidence-rules.md` (E3)
 
 Read the applicable rule files before executing each step.
@@ -94,8 +94,8 @@ Users only type **1 keyword + link/key/description**:
    - **BE/Logic:** Sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
    - **FE / Fullstack:** Verify against the **real running environment** (never mock HTML):
      - Scaffold straight from OpenSpec scenarios when active: `node <repo>/bin/pr-delivery.mjs openspec scaffold <change-id> --out /tmp/verify.mjs`.
-     - Run `node <repo>/bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --out-dir <evidenceRoot>/<runId>`.
-5. Run `node <repo>/bin/pr-delivery.mjs security --staged .`.
+     - Run `node <repo>/bin/pr-delivery.mjs verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --auto-log-task <TASK_REF> --out-dir <evidenceRoot>/<runId>`.
+5. Run `node <repo>/bin/pr-delivery.mjs security --staged --auto-log-task <TASK_REF> .`.
 6. **Exception Handling:**
    - **Branch 3 (Verify/Security Fail):** Halt, log `STATUS=FAIL`, retry fix at most **2 times** within scope, then escalate.
    - **Branch 4 (Missing AC Evidence / FE Screenshot):** **HARD BLOCK** until captured or handed off.
@@ -107,8 +107,8 @@ Users only type **1 keyword + link/key/description**:
 1. Verify clean `git status` (no scratch/temp scripts or auth files staged).
 2. Commit with approved Conventional Commit message and push.
 3. Create/update PR with the **AC Verification & Evidence Table** (E3).
-4. Post replies to every handled GitHub review thread (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof) and draft concise QA handoff comment for Backlog.
-5. **OpenSpec Archive:** Once verified/merged, run `npx openspec archive <change-id>` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
+4. Post replies to every handled GitHub review thread via `node <repo>/bin/pr-delivery.mjs reply --thread-id <PRRT_...> --body "<reply>"` (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof), and post/draft concise QA handoff comment for Backlog via `node <repo>/bin/pr-delivery.mjs ticket <BACKLOG_URL|KEY> --comment "<handoff>"`.
+5. **OpenSpec Archive:** Once verified/merged, run `node <repo>/bin/pr-delivery.mjs openspec archive <change-id> --project .` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
 
 ---
 

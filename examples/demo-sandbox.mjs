@@ -203,7 +203,7 @@ async function main() {
       await driver.captureAC("AC-3", page.locator("#quota-badge"), 'POST /api/blocklists/save trả 200 OK — badge cập nhật "Saved (3 / 50 Custom Sites)"');
 
       await driver.step("DONE", "Hoàn tất verify 3/3 AC + xác thực network origin", 600);
-      const result = await driver.finalize(context);
+      const result = await driver.finalize(context, { requireApiCalls: true });
       console.log("[PASS] Full-stack local visual verification completed!");
       console.log("  Video:", result.videoPath);
       console.log("  Network Proof:", result.networkProofPath, `(${result.networkAudit.totalApiCalls} API calls)`);

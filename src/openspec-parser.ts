@@ -32,7 +32,7 @@ export function parseOpenSpec(markdown: string): OpenSpecScenario[] {
 
   for (const raw of lines) {
     const line = raw.trim();
-    const sec = line.match(/^##\s+(ADDED|MODIFIED|REMOVED)\s+Requirements/i);
+    const sec = line.match(/^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements/i);
     if (sec) {
       flush();
       currentChangeType = sec[1].toUpperCase();
@@ -56,7 +56,7 @@ export function parseOpenSpec(markdown: string): OpenSpecScenario[] {
       };
       continue;
     }
-    const st = line.match(/^[-*]\s*\*\*(GIVEN|WHEN|THEN|AND)\*\*\s+(.+)$/i);
+    const st = line.match(/^[-*]\s*\*\*(GIVEN|WHEN|THEN|AND|BUT)\*\*\s+(.+)$/i);
     if (st && currentScenario) {
       currentScenario.steps.push({ keyword: st[1].toUpperCase(), text: st[2].trim() });
     }

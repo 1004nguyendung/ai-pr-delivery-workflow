@@ -10,4 +10,4 @@ The Local Control Console's Visual Evidence tab previously displayed cramped 200
 - Integrate real `@fission-ai/openspec` workspace inspection, strict validation, and change-level Playwright scaffolding into CLI and Console UI.
 
 ## Impact
-- Affected components: `src/visual-driver.mjs`, `src/openspec-bridge.mjs`, `src/console/{server,runner}.mjs`, `src/console/public/{index.html,styles.css,app.js}`, `bin/pr-delivery.mjs`.
+- Affected components: `src/visual-driver.ts`, `src/openspec-bridge.ts`, `src/console/{server,runner}.ts`, `src/console/public/{index.html,styles.css,app.js}`, `src/cli.ts`.
