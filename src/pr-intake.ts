@@ -6,9 +6,50 @@
 import { execFileSync } from "node:child_process";
 
 const FE_FILE_RE = /\.(tsx|jsx|css|scss|sass|less|vue|svelte|html|astro|ejs|hbs|pug)$|(?:^|\/)public\/.*\.(js|mjs|ts)$/i;
-const IMAGE_RE = /!\[[^\]]*\]\([^)]+\)|<img\b/i;
-const AC_RE = /\bAC[-_ ]?\d+|Acceptance Criteria/i;
+const AC_RE =
+  /\bAC[-_ ]?\d+|(?:^|\n)\s*(?:#{1,6}\s+|\*\*|__)?Acceptance Criteria(?:\*\*|__)?\s*(?:$|\n|:)/im;
 const NON_VISUAL_RE = /Visual\s+Impact\s*:\s*None\b/i;
+const EVIDENCE_MARKER_RE = /<!--\s*pr-delivery-evidence:start\s*-->/i;
+const NON_SCREENSHOT_IMG_URL_RE =
+  /(?:img\.shields\.io|shields\.io\/badge|badgen\.net|badge\.svg|\/actions\/workflows\/[^/\s)]+\/badge|sonarcloud\.io\/api\/project_badges|codecov\.io\/[^)\s]*badge|avatars\.githubusercontent\.com|vercel\.com\/button)/i;
+const KNOWN_BOT_LOGINS = new Set([
+  "coderabbitai",
+  "vercel",
+  "netlify",
+  "sonarcloud",
+  "codecov",
+  "github-actions",
+  "dependabot",
+  "renovate",
+  "mergify",
+  "copilot",
+  "gemini-code-assist",
+  "cubic-dev-ai",
+  "cursor",
+]);
+
+export function isBotComment(comment: GraphqlPrComment | null | undefined): boolean {
+  if (!comment) return false;
+  if (EVIDENCE_MARKER_RE.test(String(comment.body || ""))) return false;
+  const typeName = String(comment.author?.__typename || "").toLowerCase();
+  if (typeName === "bot") return true;
+  const login = String(comment.author?.login || "").trim().toLowerCase();
+  if (!login) return false;
+  if (login.endsWith("[bot]") || login.endsWith("-bot")) return true;
+  return KNOWN_BOT_LOGINS.has(login);
+}
+
+export function hasScreenshotEvidence(text: string): boolean {
+  const src = String(text || "");
+  for (const m of src.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    if (!NON_SCREENSHOT_IMG_URL_RE.test(m[1])) return true;
+  }
+  for (const m of src.matchAll(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
+    const url = m[1] || m[2] || m[3] || "";
+    if (url && !NON_SCREENSHOT_IMG_URL_RE.test(url)) return true;
+  }
+  return false;
+}
 
 const GRAPHQL_QUERY = `
 query($owner: String!, $name: String!, $number: Int!, $filesCursor: String, $threadsCursor: String) {
@@ -25,6 +66,10 @@ query($owner: String!, $name: String!, $number: Int!, $filesCursor: String, $thr
       comments(last: 20) {
         nodes {
           body
+          author {
+            __typename
+            login
+          }
         }
       }
       reviews(last: 20) {
@@ -169,6 +214,11 @@ export interface ChangeRequestReview {
   excerpt: string;
 }
 
+export interface GraphqlPrComment {
+  body?: string | null;
+  author?: { __typename?: string | null; login?: string | null } | null;
+}
+
 export interface GraphqlPrPayload {
   number?: number;
   title?: string;
@@ -178,7 +228,7 @@ export interface GraphqlPrPayload {
   mergeable?: string;
   reviewDecision?: string | null;
   body?: string | null;
-  comments?: { nodes?: Array<{ body?: string | null }> };
+  comments?: { nodes?: GraphqlPrComment[] };
   reviews?: { nodes?: Array<{ state?: string | null; body?: string | null; author?: { login?: string | null } | null }> };
   files?: { pageInfo?: GraphqlPageInfo; nodes?: Array<{ path?: string }> };
   commits?: {
@@ -317,13 +367,16 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
   const mergeable = String(prData?.mergeable || "UNKNOWN").toUpperCase();
   const reviewDecision = String(prData?.reviewDecision || "NONE").toUpperCase();
   const body = String(prData?.body || "");
-  const commentBodies = (prData?.comments?.nodes || []).map((c) => String(c?.body || "")).filter(Boolean);
+  const commentBodies = (prData?.comments?.nodes || [])
+    .filter((c) => !isBotComment(c))
+    .map((c) => String(c?.body || ""))
+    .filter(Boolean);
   const combinedEvidenceText = [body, ...commentBodies].join("\n\n");
   const files = (prData?.files?.nodes || []).map((n) => n?.path || "").filter(Boolean);
 
   const isFrontend = files.some((p) => FE_FILE_RE.test(p));
   const nonVisualExempt = NON_VISUAL_RE.test(combinedEvidenceText);
-  const hasImage = IMAGE_RE.test(combinedEvidenceText);
+  const hasImage = hasScreenshotEvidence(combinedEvidenceText);
   const hasAc = AC_RE.test(combinedEvidenceText);
   const conflictTriggered = state === "OPEN" && mergeable === "CONFLICTING";
 

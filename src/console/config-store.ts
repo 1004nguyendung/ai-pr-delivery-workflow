@@ -2,12 +2,14 @@
  * Local hot-reloadable configuration store (~/.pr-delivery-config.json, mode 0600).
  */
 
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { VALID_ENV_MODES, VALID_PORT_POLICIES, type EnvMode, type PortPolicy } from "../env-orchestrator.js";
 import { defaultUsageLogPath } from "../usage-log.js";
+import { expandHomePath, writeFileAtomicSync } from "../utils/fs-utils.js";
+
+export { expandHomePath };
 
 export interface FrontendAppConfig {
   id: string;
@@ -63,16 +65,6 @@ export interface DeliveryConfig {
   integrations: IntegrationsConfig;
   profiles: ProjectProfile[];
   updatedAt?: string;
-}
-
-export function expandHomePath(raw: string | undefined): string {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  if (s === "~") return os.homedir();
-  if (s.startsWith("~/") || s.startsWith("~\\")) {
-    return path.join(os.homedir(), s.slice(2));
-  }
-  return s;
 }
 
 export function defaultConfigPath(): string {
@@ -309,29 +301,7 @@ export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configP
     }
   }
   const normalized = validateAndNormalizeConfig(merged);
-  const absConfig = path.resolve(configPath);
-  const dir = path.dirname(absConfig);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, `.${path.basename(absConfig)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2) + "\n", {
-      encoding: "utf-8",
-      mode: 0o600,
-    });
-    try {
-      fs.chmodSync(tmpPath, 0o600);
-    } catch {
-      // best-effort on Windows
-    }
-    fs.renameSync(tmpPath, absConfig);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore temp cleanup failure
-    }
-    throw err;
-  }
+  writeFileAtomicSync(configPath, JSON.stringify(normalized, null, 2) + "\n", 0o600);
   return normalized;
 }
 

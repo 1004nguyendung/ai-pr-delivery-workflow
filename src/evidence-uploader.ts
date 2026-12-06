@@ -17,7 +17,7 @@ import {
   type BacklogTarget,
   type TicketAttachment,
 } from "./ticket-intake.js";
-import { escapeMdCell, launchBrowser } from "./visual-driver.js";
+import { buildRuntimeEnvProofLines, escapeMdCell, launchBrowser } from "./visual-driver.js";
 
 const EVIDENCE_MARKER_START = "<!-- pr-delivery-evidence:start -->";
 const EVIDENCE_MARKER_END = "<!-- pr-delivery-evidence:end -->";
@@ -277,12 +277,14 @@ export function renderUploadedEvidenceMarkdown({
   backlogCommentUrl = "",
   prUrl = "",
   target = "github",
+  skippedFiles,
 }: {
   evidence: CollectedEvidence;
   uploadedUrls?: Record<string, string>;
   backlogCommentUrl?: string;
   prUrl?: string;
   target?: "github" | "backlog";
+  skippedFiles?: Set<string>;
 }): string {
   const title = evidence.meta?.title || path.basename(evidence.runDir);
   const envMeta = evidence.networkProof?.environment;
@@ -291,25 +293,7 @@ export function renderUploadedEvidenceMarkdown({
   const lines = [`## AC Verification & Visual Evidence — ${title}`, ""];
 
   if (envMeta) {
-    lines.push("### Runtime Environment Proof (No Mock HTML)");
-    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\`${envMeta.portPolicy ? ` (Port Policy: \`${envMeta.portPolicy}\`)` : ""}`);
-    const appEntries = Object.values(envMeta.apps || {});
-    if (appEntries.length > 1) {
-      lines.push(
-        `- **Frontend Apps (${appEntries.length}):** ${appEntries.map((a) => `\`${a.id}\` (\`${a.url}\`)`).join(", ")}`
-      );
-    } else {
-      lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
-    }
-    lines.push(`- **Backend Target URL:** \`${envMeta.beUrl}\``);
-    if (networkAudit) {
-      lines.push(
-        `- **Verified Live API Calls:** \`${networkAudit.totalApiCalls}\` (Origin Integrity: ${
-          networkAudit.originValid ? "✅ Verified" : "❌ Mismatch Detected"
-        }, 5xx Errors: \`${networkAudit.serverErrors.length}\`)`
-      );
-    }
-    lines.push("");
+    lines.push(...buildRuntimeEnvProofLines(envMeta, networkAudit));
   }
 
   if (backlogCommentUrl && target === "github") {
@@ -320,12 +304,15 @@ export function renderUploadedEvidenceMarkdown({
   }
 
   const videoUrl = evidence.videoFile ? uploadedUrls[evidence.videoFile] : undefined;
+  const videoSkipped = Boolean(evidence.videoFile && skippedFiles?.has(evidence.videoFile));
   if (videoUrl && target === "github") {
     lines.push("", "### Recorded E2E Demo Video", "", videoUrl, "");
   } else if (evidence.videoFile) {
     lines.push(
       target === "backlog"
-        ? `- **Recorded E2E Demo Video:** Attached \`${evidence.videoFile}\``
+        ? videoSkipped
+          ? `- **Recorded E2E Demo Video:** \`${evidence.videoFile}\` *(skipped)*`
+          : `- **Recorded E2E Demo Video:** Attached \`${evidence.videoFile}\``
         : `- **Recorded E2E Demo Video:** \`${evidence.videoFile}\`${backlogCommentUrl ? ` *(see Backlog link above)*` : ""}`
     );
     lines.push("");
@@ -350,7 +337,9 @@ export function renderUploadedEvidenceMarkdown({
     if (remoteUrl) {
       cell = `![${escapeMdCell(cap.acId)}](${remoteUrl})`;
     } else if (target === "backlog" && cap.relativePath) {
-      cell = `Attached: \`${escapeMdCell(cap.relativePath)}\``;
+      cell = skippedFiles?.has(cap.relativePath)
+        ? `\`${escapeMdCell(cap.relativePath)}\` *(skipped)*`
+        : `Attached: \`${escapeMdCell(cap.relativePath)}\``;
     } else if (backlogCommentUrl && cap.relativePath) {
       cell = `[${escapeMdCell(cap.relativePath)} (Backlog)](${backlogCommentUrl})`;
     } else if (cap.relativePath) {
@@ -404,6 +393,7 @@ export async function uploadEvidenceToBacklog({
     evidence,
     prUrl,
     target: "backlog",
+    skippedFiles: new Set(skipped.map((s) => s.file)),
   });
   if (skipped.length > 0) {
     markdown +=
@@ -494,44 +484,48 @@ export async function uploadFilesToGitHubPrViaPlaywright({
         ? scopedFileInput
         : page.locator('file-attachment input[type="file"], input.manual-file-chooser[type="file"], input[type="file"]').last();
 
-    for (const { rel, full } of validFiles) {
-      await textarea.fill("");
-      await fileInput.setInputFiles(full);
+    const priorDraft = await textarea.inputValue().catch(() => "");
+    try {
+      for (const { rel, full } of validFiles) {
+        await textarea.fill("");
+        await fileInput.setInputFiles(full);
 
-      const deadline = Date.now() + 60000;
-      let extracted: string | null = null;
-      let lastVal = "";
-      while (Date.now() < deadline) {
-        lastVal = await textarea.inputValue();
-        if (lastVal && !isGitHubAssetUploading(lastVal)) {
-          extracted = extractGitHubAssetUrl(lastVal, prHost);
-          if (extracted) break;
+        const deadline = Date.now() + 60000;
+        let extracted: string | null = null;
+        let lastVal = "";
+        while (Date.now() < deadline) {
+          lastVal = await textarea.inputValue();
+          if (lastVal && !isGitHubAssetUploading(lastVal)) {
+            extracted = extractGitHubAssetUrl(lastVal, prHost);
+            if (extracted) break;
+          }
+          const uploadErr = await attachmentHost
+            .evaluate((el) => {
+              const cls = el.className || "";
+              if (/\bis-(?:failed|bad-file|too-big|empty|duplicate-filename)\b/.test(cls)) {
+                return (el.querySelector(".upload-enabled, .error, [role='alert']")?.textContent || cls).trim();
+              }
+              return "";
+            })
+            .catch(() => "");
+          if (uploadErr) {
+            throw new Error(`GitHub rejected asset upload for '${rel}': ${uploadErr.slice(0, 160)}`);
+          }
+          await page.waitForTimeout(350);
         }
-        const uploadErr = await attachmentHost
-          .evaluate((el) => {
-            const cls = el.className || "";
-            if (/\bis-(?:failed|bad-file|too-big|empty|duplicate-filename)\b/.test(cls)) {
-              return (el.querySelector(".upload-enabled, .error, [role='alert']")?.textContent || cls).trim();
-            }
-            return "";
-          })
-          .catch(() => "");
-        if (uploadErr) {
-          throw new Error(`GitHub rejected asset upload for '${rel}': ${uploadErr.slice(0, 160)}`);
-        }
-        await page.waitForTimeout(350);
-      }
 
-      if (!extracted) {
-        throw new Error(
-          `Timed out waiting for GitHub asset upload for '${rel}'. Last textarea state: ${lastVal.slice(0, 120) || "(empty)"}`
-        );
+        if (!extracted) {
+          throw new Error(
+            `Timed out waiting for GitHub asset upload for '${rel}'. Last textarea state: ${lastVal.slice(0, 120) || "(empty)"}`
+          );
+        }
+        uploadedUrls[rel] = extracted;
       }
-      uploadedUrls[rel] = extracted;
+    } finally {
+      // Restore user's pre-existing unsaved PR draft (or clear temporary upload snippet if none)
+      await textarea.fill(priorDraft).catch(() => {});
     }
 
-    // Clear draft comment box so we never leave stray unsaved drafts in the browser
-    await textarea.fill("");
     await context.close();
   } finally {
     onBrowserLaunch?.(null);

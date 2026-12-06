@@ -3,96 +3,29 @@
  * Zero mock HTML allowed; emits deterministic [PHASE] progress markers for Console UI.
  */
 
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import type {
-  Browser,
-  BrowserContext,
-  BrowserContextOptions,
-  Locator,
-  Page,
-  Request,
-  Response,
-} from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import {
   auditNetworkOrigin,
-  isLocalUrl,
   normalizeOrigin,
   type NetworkAuditResult,
   type NetworkLogEntry,
   type ValidatedEnvConfig,
 } from "./env-orchestrator.js";
+import {
+  buildEvidenceTableMarkdown,
+  buildSrt,
+  finalizeVideoRecording,
+  resolveAppRouteUrl,
+  sanitizeNavigationUrl,
+  sanitizeNetworkEntry,
+} from "./visual/artifacts.js";
+import { OVERLAY_INIT_SCRIPT, type OverlayWindow } from "./visual/overlay.js";
+import { loadRemappedStorageState } from "./visual/storage-state.js";
 
-export type PlaywrightStorageStateData = Exclude<BrowserContextOptions["storageState"], string | undefined>;
-
-function effectivePort(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    return u.port || (u.protocol === "https:" ? "443" : u.protocol === "http:" ? "80" : "");
-  } catch {
-    return "";
-  }
-}
-
-export function loadRemappedStorageState(
-  filePath: string,
-  targetOrigin: string,
-  originalOrigin?: string
-): PlaywrightStorageStateData {
-  const absPath = path.resolve(filePath);
-  if (!fs.existsSync(absPath)) {
-    throw new Error(`Storage state not found: ${absPath}. Run 'pr-delivery auth-save' first.`);
-  }
-  let raw: Partial<PlaywrightStorageStateData>;
-  try {
-    raw = JSON.parse(fs.readFileSync(absPath, "utf-8")) as Partial<PlaywrightStorageStateData>;
-  } catch (err) {
-    throw new Error(`Invalid storage state JSON (${absPath}): ${(err as Error).message}`);
-  }
-  const rawCookies = Array.isArray(raw.cookies) ? raw.cookies : [];
-  const rawOrigins = Array.isArray(raw.origins) ? raw.origins : [];
-
-  const targetIsLocal = Boolean(targetOrigin) && isLocalUrl(targetOrigin);
-  const targetHost = (() => {
-    try {
-      return targetOrigin ? new URL(targetOrigin).hostname.toLowerCase() : "";
-    } catch {
-      return "";
-    }
-  })();
-  const LOOPBACK_COOKIE_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-  const cookies = rawCookies.map((c) => {
-    if (!targetIsLocal || !targetHost || !c.domain) return { ...c };
-    const cleanDomain = String(c.domain).replace(/^\./, "").toLowerCase();
-    if (LOOPBACK_COOKIE_HOSTS.has(cleanDomain) && cleanDomain !== targetHost) {
-      return { ...c, domain: targetHost };
-    }
-    return { ...c };
-  });
-  const origPort = originalOrigin ? effectivePort(originalOrigin) : "";
-
-  const origins = rawOrigins.map((entry) => {
-    const ls = Array.isArray(entry.localStorage) ? [...entry.localStorage] : [];
-    if (!targetIsLocal || !entry.origin || entry.origin === targetOrigin) {
-      return { origin: entry.origin, localStorage: ls };
-    }
-    if (isLocalUrl(entry.origin)) {
-      const entryPort = effectivePort(entry.origin);
-      if (
-        (originalOrigin && entry.origin === originalOrigin) ||
-        (origPort && entryPort === origPort) ||
-        rawOrigins.length === 1
-      ) {
-        return { origin: targetOrigin, localStorage: ls };
-      }
-    }
-    return { origin: entry.origin, localStorage: ls };
-  });
-
-  return { cookies, origins };
-}
+export * from "./visual/artifacts.js";
+export * from "./visual/storage-state.js";
 
 export interface SubtitleCue {
   startMs: number;
@@ -119,269 +52,6 @@ export interface VisualVerifyFinalizeResult {
   networkAudit: NetworkAuditResult | null;
   captures: AcCapture[];
 }
-
-interface OverlayWindow extends Window {
-  __AI_VERIFY_OVERLAY_INSTALLED__?: boolean;
-  __aiVerify?: {
-    moveCursor(x: number, y: number): void;
-    clickRipple(x: number, y: number): void;
-    setSubtitle(badge: string, text: string): void;
-    setHighlight(rect: { x: number; y: number; width: number; height: number } | null, tag: string): void;
-  };
-}
-
-function findPlaywrightFfmpeg(): string | null {
-  const roots = [
-    process.env.PLAYWRIGHT_BROWSERS_PATH,
-    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
-    path.join(os.homedir(), ".cache", "ms-playwright"),
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "ms-playwright") : null,
-  ].filter((r): r is string => Boolean(r));
-  for (const r of roots) {
-    if (!fs.existsSync(r)) continue;
-    for (const d of fs.readdirSync(r)) {
-      if (!d.startsWith("ffmpeg-")) continue;
-      for (const name of ["ffmpeg-mac", "ffmpeg-linux", "ffmpeg-win64.exe"]) {
-        const candidate = path.join(r, d, name);
-        if (fs.existsSync(candidate)) return candidate;
-      }
-    }
-  }
-  return null;
-}
-
-export function sanitizeNavigationUrl(rawUrl: string): string {
-  const u = new URL(rawUrl);
-  return `${u.origin}${u.pathname}`;
-}
-
-export function formatSrtTime(ms: number): string {
-  const clamped = Math.max(0, Math.round(ms));
-  const h = Math.floor(clamped / 3600000);
-  const m = Math.floor((clamped % 3600000) / 60000);
-  const s = Math.floor((clamped % 60000) / 1000);
-  const rem = clamped % 1000;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(rem).padStart(3, "0")}`;
-}
-
-export function buildSrt(cues: Array<{ startMs: number; endMs: number | null; text: string }>): string {
-  return (
-    cues
-      .map((cue, idx) => {
-        const start = formatSrtTime(cue.startMs);
-        const end = formatSrtTime(Math.max(cue.endMs ?? cue.startMs + 400, cue.startMs + 400));
-        const text = String(cue.text || "").replace(/\r?\n/g, " ").trim();
-        return `${idx + 1}\n${start} --> ${end}\n${text}\n`;
-      })
-      .join("\n") + (cues.length ? "\n" : "")
-  );
-}
-
-export function escapeMdCell(value: unknown): string {
-  return String(value ?? "").replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim();
-}
-
-export function sanitizeNetworkEntry(
-  req: Pick<Request, "url" | "method" | "resourceType">,
-  res: Pick<Response, "status">
-): NetworkLogEntry {
-  const u = new URL(req.url());
-  const rtype = req.resourceType();
-  return {
-    method: req.method(),
-    origin: u.origin,
-    pathname: u.pathname, // Strips query string to avoid token/secret leaks
-    resourceType: rtype,
-    isApi: rtype === "xhr" || rtype === "fetch",
-    status: res.status(),
-  };
-}
-
-export function buildEvidenceTableMarkdown({
-  title,
-  videoFile,
-  captures,
-  envMeta,
-  networkAudit,
-}: {
-  title?: string;
-  videoFile?: string | null;
-  captures: Array<{ acId: string; caption: string; passed: boolean; relativePath?: string }>;
-  envMeta?: ValidatedEnvConfig | null;
-  networkAudit?: NetworkAuditResult | null;
-}): string {
-  const lines = [`## AC Verification & Visual Evidence${title ? ` — ${title}` : ""}`, ""];
-  if (envMeta) {
-    lines.push("### Runtime Environment Proof (No Mock HTML)");
-    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\`${envMeta.portPolicy ? ` (Port Policy: \`${envMeta.portPolicy}\`)` : ""}`);
-    const appEntries = Object.values(envMeta.apps || {});
-    if (appEntries.length > 1) {
-      lines.push(
-        `- **Frontend Apps (${appEntries.length}):** ${appEntries.map((a) => `\`${a.id}\` (\`${a.url}\`)`).join(", ")}`
-      );
-    } else {
-      lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
-    }
-    lines.push(`- **Backend Target URL:** \`${envMeta.beUrl}\``);
-    if (networkAudit) {
-      lines.push(
-        `- **Verified Live API Calls:** \`${networkAudit.totalApiCalls}\` (Origin Integrity: ${
-          networkAudit.originValid ? "✅ Verified" : "❌ Mismatch Detected"
-        }, 5xx Errors: \`${networkAudit.serverErrors.length}\`)`
-      );
-      lines.push(`- **Network Proof Artifact:** \`network-proof.json\``);
-    }
-    lines.push("");
-  }
-  if (videoFile) {
-    lines.push(`- **Recorded E2E Demo Video (Cursor + Subtitles):** \`${videoFile}\``);
-    lines.push(`- **Subtitle Track:** \`subtitles.srt\``);
-    lines.push("");
-  }
-  lines.push("| AC ID | Verification Step / Expected Outcome | Status | Annotated Screenshot Evidence |");
-  lines.push("| :--- | :--- | :-: | :--- |");
-  for (const cap of captures) {
-    const statusBadge = cap.passed ? "✅ Pass" : "❌ Fail";
-    const imgRef = cap.relativePath ? `![${escapeMdCell(cap.acId)}](${cap.relativePath})` : "*(no image)*";
-    lines.push(`| ${escapeMdCell(cap.acId)} | ${escapeMdCell(cap.caption)} | ${statusBadge} | ${imgRef} |`);
-  }
-  if (captures.some((c) => Boolean(c.relativePath))) {
-    lines.push(
-      "",
-      "> _Note: Screenshot links above reference local files in the evidence folder. When pasting into a GitHub PR description, upload/drag-and-drop the `.png` files so GitHub hosts the images._"
-    );
-  }
-  lines.push("");
-  return lines.join("\n");
-}
-
-const OVERLAY_INIT_SCRIPT = (): void => {
-  const win = window as OverlayWindow;
-  if (win.__AI_VERIFY_OVERLAY_INSTALLED__) return;
-  win.__AI_VERIFY_OVERLAY_INSTALLED__ = true;
-
-  function ensureOverlay(): HTMLElement | null {
-    if (!document.body) return null;
-    let root = document.getElementById("__ai_verify_root");
-    if (root) return root;
-
-    if (!document.getElementById("__ai_verify_style")) {
-      const style = document.createElement("style");
-      style.id = "__ai_verify_style";
-      style.textContent = `
-      #__ai_verify_root { position:fixed; inset:0; pointer-events:none; z-index:2147483647; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-      #__ai_cursor { position:fixed; top:0; left:0; width:28px; height:28px; transform:translate(-3px,-3px); transition:transform .03s linear; filter:drop-shadow(0 2px 4px rgba(0,0,0,.45)); }
-      .__ai_ripple { position:fixed; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:9999px; border:3px solid #E11D48; background:rgba(225,29,72,.25); animation:__ai_ripple_anim .55s ease-out forwards; }
-      @keyframes __ai_ripple_anim { 0%{transform:scale(.6);opacity:1} 100%{transform:scale(3.6);opacity:0} }
-      #__ai_highlight { position:fixed; display:none; border:3.5px solid #E11D48; border-radius:8px; background:rgba(225,29,72,.08); box-shadow:0 0 0 3px rgba(255,255,255,.85),0 8px 24px rgba(225,29,72,.28); box-sizing:border-box; }
-      #__ai_highlight_tag { position:absolute; right:-2px; top:-32px; background:#E11D48; color:#FFF; font-size:13px; font-weight:700; padding:4px 10px; border-radius:6px; white-space:nowrap; box-shadow:0 2px 8px rgba(0,0,0,.3); }
-      #__ai_subtitle { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); max-width:88vw; background:rgba(15,23,42,.92); color:#F8FAFC; border:1.5px solid rgba(248,250,252,.22); border-radius:10px; padding:10px 18px; font-size:16px; line-height:1.4; font-weight:600; text-align:center; box-shadow:0 10px 28px rgba(0,0,0,.45); display:none; }
-      #__ai_subtitle .__ai_sub_badge { display:inline-block; background:#E11D48; color:#FFF; font-size:12px; font-weight:800; padding:2px 8px; border-radius:5px; margin-right:8px; vertical-align:middle; }
-    `;
-      document.head.appendChild(style);
-    }
-
-    root = document.createElement("div");
-    root.id = "__ai_verify_root";
-
-    const highlight = document.createElement("div");
-    highlight.id = "__ai_highlight";
-    const highlightTag = document.createElement("div");
-    highlightTag.id = "__ai_highlight_tag";
-    highlight.appendChild(highlightTag);
-
-    const subtitle = document.createElement("div");
-    subtitle.id = "__ai_subtitle";
-
-    const cursor = document.createElement("div");
-    cursor.id = "__ai_cursor";
-    const svgNs = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(svgNs, "svg");
-    svg.setAttribute("viewBox", "0 0 28 28");
-    svg.setAttribute("width", "28");
-    svg.setAttribute("height", "28");
-    const pathEl = document.createElementNS(svgNs, "path");
-    pathEl.setAttribute("d", "M4 2 L4 23 L10.2 17.4 L14.6 25.5 L17.9 23.8 L13.4 15.8 L21.5 15.2 Z");
-    pathEl.setAttribute("fill", "#111827");
-    pathEl.setAttribute("stroke", "#FFFFFF");
-    pathEl.setAttribute("stroke-width", "2");
-    pathEl.setAttribute("stroke-linejoin", "round");
-    svg.appendChild(pathEl);
-    cursor.appendChild(svg);
-
-    root.append(highlight, subtitle, cursor);
-    document.body.appendChild(root);
-    return root;
-  }
-
-  win.__aiVerify = {
-    moveCursor(x: number, y: number) {
-      ensureOverlay();
-      const el = document.getElementById("__ai_cursor");
-      if (el) {
-        el.style.left = `${x}px`;
-        el.style.top = `${y}px`;
-      }
-    },
-    clickRipple(x: number, y: number) {
-      const root = ensureOverlay();
-      if (!root) return;
-      const r = document.createElement("div");
-      r.className = "__ai_ripple";
-      r.style.left = `${x}px`;
-      r.style.top = `${y}px`;
-      root.appendChild(r);
-      setTimeout(() => r.remove(), 600);
-    },
-    setSubtitle(badge: string, text: string) {
-      ensureOverlay();
-      const sub = document.getElementById("__ai_subtitle");
-      if (!sub) return;
-      if (!text) {
-        sub.style.display = "none";
-        return;
-      }
-      sub.style.display = "block";
-      sub.replaceChildren();
-      if (badge) {
-        const span = document.createElement("span");
-        span.className = "__ai_sub_badge";
-        span.textContent = badge;
-        sub.appendChild(span);
-      }
-      sub.appendChild(document.createTextNode(text));
-    },
-    setHighlight(rect, tag) {
-      ensureOverlay();
-      const box = document.getElementById("__ai_highlight");
-      const tagEl = document.getElementById("__ai_highlight_tag");
-      if (!box || !tagEl) return;
-      if (!rect) {
-        box.style.display = "none";
-        return;
-      }
-      const pad = 6;
-      const left = Math.max(2, rect.x - pad);
-      const top = Math.max(2, rect.y - pad);
-      const width = Math.max(8, rect.width + pad * 2);
-      const height = Math.max(8, rect.height + pad * 2);
-      box.style.left = `${left}px`;
-      box.style.top = `${top}px`;
-      box.style.width = `${width}px`;
-      box.style.height = `${height}px`;
-      box.style.display = "block";
-      tagEl.textContent = tag || "";
-      tagEl.style.display = tag ? "block" : "none";
-      tagEl.style.top = top < 36 ? `${height + 6}px` : "-32px";
-    },
-  };
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", ensureOverlay);
-  } else {
-    ensureOverlay();
-  }
-};
 
 export class VisualVerifyDriver {
   public readonly page: Page;
@@ -435,6 +105,7 @@ export class VisualVerifyDriver {
         if (url.startsWith("http://") || url.startsWith("https://")) {
           if (req.isNavigationRequest() && req.frame() === this.page.mainFrame()) {
             this.navigatedUrls.push(sanitizeNavigationUrl(url));
+            this.visitedOrigins.add(new URL(url).origin);
           }
           this.networkLog.push(sanitizeNetworkEntry(req, res));
         }
@@ -457,6 +128,28 @@ export class VisualVerifyDriver {
     this.cues.push({ startMs: now, endMs: null, text: badge ? `[${badge}] ${text}` : text });
   }
 
+  private async _clearOriginStorageAndSetActive(nextAppId: string): Promise<boolean> {
+    try {
+      return await this.page.evaluate((appToken: string) => {
+        try {
+          window.localStorage.clear();
+          window.sessionStorage.setItem("__pr_delivery_active_app", appToken);
+          for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+            const key = window.sessionStorage.key(i);
+            if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
+              window.sessionStorage.removeItem(key);
+            }
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      }, nextAppId);
+    } catch {
+      return false;
+    }
+  }
+
   async switchApp(
     appId: string,
     {
@@ -472,42 +165,32 @@ export class VisualVerifyDriver {
         `[BLOCKED] App '${appId}' is not active in this verify run (available: ${available}). Pass --apps ${cleanId} or configure it in Apps & Environments.`
       );
     }
-    const targetUrl = routePath ? new URL(routePath, app.url).toString() : app.url;
+    const targetUrl = resolveAppRouteUrl(app.url, routePath);
     const prevApp = this.currentAppId ? this.envMeta?.apps?.[this.currentAppId] : null;
     const isSwitchingPortal = this.currentAppId !== cleanId;
     const countAppsOnOrigin = (origin: string): number =>
       Object.values(this.envMeta?.apps || {}).filter((a) => a.origin === origin).length;
-    const returningFromOtherOriginToShared =
-      Boolean(isSwitchingPortal && prevApp && prevApp.origin !== app.origin && this.visitedOrigins.has(app.origin) && countAppsOnOrigin(app.origin) > 1);
+    const isSharedTargetOrigin = countAppsOnOrigin(app.origin) > 1;
+
+    let clearedPreNav = false;
+    const returningFromOtherOriginToShared = Boolean(
+      isSwitchingPortal && prevApp && prevApp.origin !== app.origin && isSharedTargetOrigin && this.visitedOrigins.has(app.origin)
+    );
 
     if (isSwitchingPortal) {
       await this.page.context().clearCookies();
-      // If switching between portals sharing one origin (or leaving a shared origin for another origin),
-      // clear current origin localStorage & update __pr_delivery_active_app in sessionStorage so
-      // previously registered addInitScript hooks for other portals on that origin stay inert
-      // across A -> B -> A, A -> B -> public, and A -> B -> otherOrigin -> A round-trips.
       if (prevApp && (prevApp.origin === app.origin || countAppsOnOrigin(prevApp.origin) > 1)) {
         const nextActiveToken = prevApp.origin === app.origin ? cleanId : "__inactive__";
-        try {
-          await this.page.evaluate((nextAppId: string) => {
-            try {
-              window.localStorage.clear();
-              window.sessionStorage.setItem("__pr_delivery_active_app", nextAppId);
-              for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
-                const key = window.sessionStorage.key(i);
-                if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
-                  window.sessionStorage.removeItem(key);
-                }
-              }
-            } catch {
-              // ignore about:blank / restricted storage
-            }
-          }, nextActiveToken);
-        } catch {
-          // ignore if page hasn't navigated yet
+        clearedPreNav = await this._clearOriginStorageAndSetActive(nextActiveToken);
+        if (prevApp.origin !== app.origin && clearedPreNav) {
+          this.visitedOrigins.add(prevApp.origin);
         }
       }
     }
+
+    const startingFromUnloadedSharedOrigin = Boolean(
+      isSwitchingPortal && prevApp && prevApp.origin === app.origin && isSharedTargetOrigin && !clearedPreNav
+    );
 
     let pendingOriginLocalStorage: Array<{ name: string; value: string }> = [];
     if (app.storageState) {
@@ -550,26 +233,9 @@ export class VisualVerifyDriver {
 
     this.currentAppId = cleanId;
     await this.page.goto(targetUrl, { waitUntil });
-    if (returningFromOtherOriginToShared) {
-      try {
-        await this.page.evaluate((nextAppId: string) => {
-          try {
-            window.localStorage.clear();
-            window.sessionStorage.setItem("__pr_delivery_active_app", nextAppId);
-            for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
-              const key = window.sessionStorage.key(i);
-              if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
-                window.sessionStorage.removeItem(key);
-              }
-            }
-          } catch {
-            // ignore restricted storage
-          }
-        }, cleanId);
-      } catch {
-        // ignore evaluate failures
-      }
-      if (pendingOriginLocalStorage.length > 0) {
+    if (returningFromOtherOriginToShared || startingFromUnloadedSharedOrigin) {
+      await this._clearOriginStorageAndSetActive(cleanId);
+      if (pendingOriginLocalStorage.length > 0 || startingFromUnloadedSharedOrigin) {
         await this.page.goto(targetUrl, { waitUntil });
       }
     }
@@ -677,10 +343,6 @@ export class VisualVerifyDriver {
     return filePath;
   }
 
-  /**
-   * Best-effort cleanup when a verify script throws mid-run so Playwright flushes the video
-   * cleanly and writes diagnostic `network-proof.json` instead of leaving orphaned hex `.webm` files.
-   */
   async flushOnError(context: BrowserContext): Promise<void> {
     try {
       const videoObj = this.page.video();
@@ -768,56 +430,7 @@ export class VisualVerifyDriver {
 
     const videoObj = this.page.video();
     await context.close();
-
-    let finalVideoFile: string | null = null;
-    if (videoObj) {
-      const rawWebm = await videoObj.path();
-      const targetWebm = path.join(this.outDir, "demo.webm");
-      if (rawWebm !== targetWebm && fs.existsSync(rawWebm)) {
-        fs.copyFileSync(rawWebm, targetWebm);
-        fs.unlinkSync(rawWebm);
-      }
-      finalVideoFile = "demo.webm";
-
-      const targetMp4 = path.join(this.outDir, "demo.mp4");
-      let convertedMp4 = false;
-      try {
-        execFileSync(
-          "ffmpeg",
-          ["-y", "-i", targetWebm, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "22", targetMp4],
-          { stdio: "ignore", timeout: 60000 }
-        );
-        if (fs.existsSync(targetMp4) && fs.statSync(targetMp4).size > 0) {
-          finalVideoFile = "demo.mp4";
-          convertedMp4 = true;
-          try {
-            if (fs.existsSync(targetWebm)) fs.unlinkSync(targetWebm);
-          } catch {
-            // keep webm if unlink fails
-          }
-        }
-      } catch {
-        convertedMp4 = false;
-      }
-
-      if (!convertedMp4 && fs.existsSync(targetWebm)) {
-        const pwFfmpeg = findPlaywrightFfmpeg();
-        if (pwFfmpeg) {
-          const remuxed = path.join(this.outDir, "demo.seekable.webm");
-          try {
-            execFileSync(pwFfmpeg, ["-y", "-i", targetWebm, "-c", "copy", remuxed], {
-              stdio: "ignore",
-              timeout: 60000,
-            });
-            if (fs.existsSync(remuxed) && fs.statSync(remuxed).size > 0) {
-              fs.renameSync(remuxed, targetWebm);
-            }
-          } catch {
-            if (fs.existsSync(remuxed)) fs.unlinkSync(remuxed);
-          }
-        }
-      }
-    }
+    const finalVideoFile = await finalizeVideoRecording(videoObj, this.outDir);
 
     const evidenceMeta = {
       title: this.title,
@@ -910,21 +523,4 @@ export class VisualVerifyDriver {
       captures: this.captures,
     };
   }
-}
-
-export async function launchBrowser(
-  playwright: typeof import("playwright-core"),
-  { headless = true }: { headless?: boolean } = {}
-): Promise<Browser> {
-  const attempts = [{ channel: "chrome" as const, headless }, { headless }];
-  let lastErr: unknown = null;
-  for (const opts of attempts) {
-    try {
-      return await playwright.chromium.launch(opts);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
-  throw new Error(`Failed to launch Chrome/Chromium via Playwright: ${msg}`);
 }

@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseOpenSpec, renderVisualVerifyScript, type OpenSpecScenario } from "./openspec-parser.js";
+import { canonicalPathSafe } from "./utils/fs-utils.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Compiled location is dist/src/openspec-bridge.js -> 2 levels up is repository root
@@ -308,17 +309,26 @@ export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocal
       }).trim();
       if (commonDirRaw) {
         const commonDir = path.resolve(root, commonDirRaw);
+        const topLevelRaw = execFileSync("git", ["-C", root, "rev-parse", "--show-toplevel"], {
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        const relFromTop = topLevelRaw
+          ? path.relative(canonicalPathSafe(topLevelRaw), canonicalPathSafe(openspecDir)).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+          : "openspec";
+        const anchoredRule = `/${relFromTop || "openspec"}/`;
         excludePath = path.join(commonDir, "info", "exclude");
         fs.mkdirSync(path.dirname(excludePath), { recursive: true });
         const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf-8") : "";
-        const hasRule = existing
-          .split(/\r?\n/)
-          .some((line) => line.trim() === "openspec/" || line.trim() === "/openspec/");
+        const hasRule = existing.split(/\r?\n/).some((line) => {
+          const t = line.trim();
+          return t === anchoredRule || t === `${relFromTop}/` || (relFromTop === "openspec" && (t === "openspec/" || t === "/openspec/"));
+        });
         if (!hasRule) {
           const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
           fs.appendFileSync(
             excludePath,
-            `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`,
+            `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\n${anchoredRule}\n`,
             "utf-8"
           );
           excludeAdded = true;

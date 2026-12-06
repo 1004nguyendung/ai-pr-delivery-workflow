@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { canonicalPathSafe } from "./utils/fs-utils.js";
 
 export interface SecretFinding {
   file: string;
@@ -22,8 +23,23 @@ export interface SecurityScanResult {
 }
 
 const GIT_MAX_BUFFER = 20 * 1024 * 1024;
-const IGNORED_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", "evidence", ".next", ".venv"]);
+const IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "__pycache__",
+  "dist",
+  "build",
+  "evidence",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".venv",
+  "coverage",
+  "vendor",
+  "target",
+]);
 const FORBIDDEN_FILE_RE = /(^|\/)\.env($|\.)|\.(pem|key|p12|pfx)$|\.auth\.json$/i;
+const SAFE_ENV_TEMPLATE_RE = /\.(?:example|sample|template|dist)$/i;
 
 const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "GitHub Token", re: /\b(?:ghp|gho)_[A-Za-z0-9]{20,}\b/ },
@@ -48,22 +64,13 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   },
 ];
 
-function canonicalPath(p: string): string {
-  const abs = path.resolve(p);
-  try {
-    return typeof fs.realpathSync.native === "function" ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
-  } catch {
-    return abs;
-  }
-}
-
 function resolveGitRoot(dir: string): string | null {
   try {
     const out = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    return out ? canonicalPath(out) : null;
+    return out ? canonicalPathSafe(out) : null;
   } catch {
     return null;
   }
@@ -82,7 +89,7 @@ function isSelfWorkflowRepo(rootDir: string): boolean {
 
 function shouldSkipSelfTestFile(rel: string, isSelfRepo: boolean): boolean {
   if (!isSelfRepo) return false;
-  return rel === "src/security-scan.ts" || rel === "tests/all.test.ts";
+  return rel === "src/security-scan.ts" || (rel.startsWith("tests/") && rel.endsWith(".test.ts"));
 }
 
 function isBinary(buf: Buffer): boolean {
@@ -149,7 +156,7 @@ function listCandidateFiles(root: string, gitRoot: string | null): Array<{ full:
 }
 
 export function scanDirectory(targetDir: string): SecurityScanResult {
-  const root = canonicalPath(targetDir);
+  const root = canonicalPathSafe(targetDir);
   const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
@@ -165,7 +172,7 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
 
   const seenForbidden = new Set<string>();
   const addForbidden = (fileRel: string): void => {
-    if (FORBIDDEN_FILE_RE.test(fileRel) && !fileRel.endsWith(".example") && !seenForbidden.has(fileRel)) {
+    if (FORBIDDEN_FILE_RE.test(fileRel) && !SAFE_ENV_TEMPLATE_RE.test(fileRel) && !seenForbidden.has(fileRel)) {
       seenForbidden.add(fileRel);
       forbiddenFiles.push(fileRel);
     }
@@ -199,7 +206,7 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
 }
 
 export function scanStagedDiff(repoDir: string): SecurityScanResult {
-  const root = canonicalPath(repoDir);
+  const root = canonicalPathSafe(repoDir);
   const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
@@ -213,14 +220,14 @@ export function scanStagedDiff(repoDir: string): SecurityScanResult {
     .filter(Boolean);
 
   for (const f of stagedFiles) {
-    if (FORBIDDEN_FILE_RE.test(f) && !f.endsWith(".example")) {
+    if (FORBIDDEN_FILE_RE.test(f) && !SAFE_ENV_TEMPLATE_RE.test(f)) {
       forbiddenFiles.push(f);
     }
   }
 
   const diffArgs = ["-C", root, "diff", "--cached", "-U0", "--", "."];
   if (selfRepo) {
-    diffArgs.push(":(top,exclude)src/security-scan.ts", ":(top,exclude)tests/all.test.ts");
+    diffArgs.push(":(top,exclude)src/security-scan.ts", ":(top,exclude)tests/*.test.ts");
   }
   const diff = execFileSync("git", diffArgs, {
     encoding: "utf-8",

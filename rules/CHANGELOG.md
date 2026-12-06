@@ -12,6 +12,22 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.7.0` — 2026-12-06 (Modular Clean-Code Architecture, Console Cross-Port CSRF Guard, Honest KPIs & Deep Hardening)
+- **Modular Clean-Code Refactoring (Zero God-Files & DRY Consolidation):**
+  - Extracted shared `src/utils/` (`fs-utils.ts`, `process-utils.ts`) to eliminate duplicate atomic file writes, canonical realpath logic, and POSIX/Windows process-group termination across `cli.ts`, `config-store.ts`, `security-scan.ts`, `env-orchestrator.ts`, and `runner.ts`.
+  - Split `src/cli.ts` (1,180 → 80 lines) into `src/commands/` (`types.ts`, `intake.ts`, `auth-save.ts`, `verify.ts`, `upload.ts`).
+  - Split `src/env-orchestrator.ts` (1,025 → 515 lines) into `src/env/` (`port-guard.ts`, `network-audit.ts`) and `src/visual-driver.ts` (930 → 526 lines) into `src/visual/` (`storage-state.ts`, `overlay.ts`, `artifacts.ts`), sharing `buildRuntimeEnvProofLines()` with `src/evidence-uploader.ts`.
+  - Split Console backend (`src/console/runner-commands.ts`, `src/console/evidence-store.ts`) and Console UI (`src/console/public/app.js` 1,549 → 44 lines + 5 native ES tab modules under `src/console/public/js/`).
+  - Split `tests/all.test.ts` (3,322 lines) into 6 parallel domain test suites (`tests/*.test.ts`) + `tests/helpers.ts` (43 unit/integration tests running ~2.3x faster).
+- **Security, Multi-App & Reliability Hardening:**
+  - `src/console/server.ts`: Tightened `isAllowedLocalRequest()` to validate `Origin` protocol (`http:`), exact port match against `Host`, reject `Origin: null`, and block `same-site` / `cross-site` mutating requests against cross-port localhost CSRF/RCE.
+  - `src/console/runner-commands.ts`: Switched built-in CLI execution from hardcoded `"node"` to `process.execPath`; moved default portal `auth-save` storage out of volatile `/tmp` (`evidenceRoot`) into `os.homedir()` and blocked multi-app portals from overwriting legacy `profile.storageState`.
+  - `src/env-orchestrator.ts`: Added pre-spawn `cwd` existence validation and `child.on("error")` handling in `_spawn()` so typoed working directories fail cleanly and tear down already-started Backend processes with zero leaks.
+  - `src/visual-driver.ts`: Tracked `visitedOrigins` on all main-frame navigations, handled `about:blank` initial shared-origin portal switches cleanly, and preserved path-routed base paths in `resolveAppRouteUrl()`.
+  - `src/pr-intake.ts` & `src/security-scan.ts`: Filtered bot comments & CI badges out of `hasImage` / `hasAc` checks (while preserving `<!-- pr-delivery-evidence:start -->`), tightened `AC_RE`, and exempted `.env.sample` / `.env.template` / `.env.dist` templates.
+  - `src/evidence-uploader.ts`, `src/openspec-bridge.ts`, `src/console/evidence-store.ts` & Console UI: Preserved unsaved GitHub PR comment drafts during inline asset upload; marked skipped Backlog files accurately; anchored monorepo `openspec init-local` excludes to git root; excluded Backlog attachments from Visual Evidence Board; fixed `0 / 0 PASS` / aborted status display, `<video>` pause/reset, and bounded terminal DOM at 2,000 lines.
+  - `src/usage-log.ts` & `README.md`: Removed hardcoded `stepsAuto = 9` KPI defaults (`N/A` when omitted; zero-baseline runs do not skew time-saved averages) and documented macOS/Linux as the officially supported platforms (`install.ps1` marked experimental).
+
 ### `v2.6.6` — 2026-12-06 (Same-Origin Round-Trip Auth Isolation, Windows `CommandLine` Port Guard & `install.ps1` Shim Backup)
 - `src/visual-driver.ts`: Scoped `switchApp()` same-origin `addInitScript` hooks by `__pr_delivery_active_app` in `sessionStorage` and deduplicated per `(origin, appId, storageState)` so round-trip switches (`A -> B -> A -> public`) on path-routed portals sharing one origin never leak stale `localStorage` keys or accumulate duplicate hooks.
 - `src/env-orchestrator.ts`: Added `isWindowsCommandLineMatchingCwd()` + Windows `Get-CimInstance Win32_Process` `CommandLine` fallback in `strict` mode (recognizing locally started Windows servers from the expected workspace and surfacing a clear Windows hint when blocked).

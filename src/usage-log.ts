@@ -21,7 +21,7 @@ export interface UsageLogInput {
   mode?: string;
   baselineMin: number;
   durationMin: number;
-  stepsAuto: number;
+  stepsAuto?: number | null;
   status: string;
   note?: string;
 }
@@ -71,8 +71,10 @@ export function validateLogEntry({ task, type, durationMin, baselineMin, stepsAu
   if (!Number.isFinite(durationMin) || !Number.isFinite(baselineMin) || durationMin < 0 || baselineMin < 0) {
     throw new Error("--duration-min and --baseline-min must be numbers >= 0 (finite).");
   }
-  if (!Number.isInteger(stepsAuto) || stepsAuto < 0 || stepsAuto > 10) {
-    throw new Error(`--steps-auto must be an integer between 0 and 10, got '${stepsAuto}'.`);
+  if (stepsAuto !== undefined && stepsAuto !== null) {
+    if (!Number.isInteger(stepsAuto) || stepsAuto < 0 || stepsAuto > 10) {
+      throw new Error(`--steps-auto must be an integer between 0 and 10, got '${stepsAuto}'.`);
+    }
   }
   if (!VALID_STATUSES.has(String(status || "").toUpperCase())) {
     throw new Error(`--status must be PASS or FAIL, got '${status}'.`);
@@ -91,6 +93,7 @@ export function formatLogRow({
   note,
 }: Required<Pick<UsageLogInput, "timestamp">> & UsageLogInput): string {
   const fmtNum = (n: number): string => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+  const autoCol = stepsAuto === undefined || stepsAuto === null ? "N/A" : `${stepsAuto}/10`;
   const cols = [
     sanitizeCell(timestamp),
     sanitizeCell(task),
@@ -98,7 +101,7 @@ export function formatLogRow({
     sanitizeCell(mode || "full"),
     fmtNum(baselineMin),
     fmtNum(durationMin),
-    `${stepsAuto}/10`,
+    autoCol,
     String(status).toUpperCase(),
     sanitizeCell(note || ""),
   ];
@@ -135,10 +138,20 @@ export function parseUsageLog(content: string): { rows: UsageLogRow[]; summary: 
 
   const totalRuns = rows.length;
   const passRuns = rows.filter((r) => r.status.toUpperCase() === "PASS").length;
-  const totalBaseline = rows.reduce((s, r) => s + r.baselineMin, 0);
+  const baselinedRows = rows.filter((r) => r.baselineMin > 0);
+  const totalBaseline = baselinedRows.reduce((s, r) => s + r.baselineMin, 0);
+  const baselinedActual = baselinedRows.reduce((s, r) => s + r.actualMin, 0);
   const totalActual = rows.reduce((s, r) => s + r.actualMin, 0);
-  const totalAuto = rows.reduce((s, r) => s + (parseInt(r.autoSteps.split("/")[0], 10) || 0), 0);
-  const timeSaved = totalBaseline - totalActual;
+  let totalAuto = 0;
+  let autoCount = 0;
+  for (const r of rows) {
+    const m = String(r.autoSteps || "").match(/^(\d+)\s*\/\s*10$/);
+    if (m) {
+      totalAuto += parseInt(m[1], 10);
+      autoCount += 1;
+    }
+  }
+  const timeSaved = totalBaseline - baselinedActual;
 
   return {
     rows,
@@ -147,11 +160,11 @@ export function parseUsageLog(content: string): { rows: UsageLogRow[]; summary: 
       passRuns,
       failRuns: totalRuns - passRuns,
       passRatePct: totalRuns ? Math.round((passRuns / totalRuns) * 1000) / 10 : 0,
-      avgBaselineMin: totalRuns ? Math.round((totalBaseline / totalRuns) * 10) / 10 : 0,
+      avgBaselineMin: baselinedRows.length ? Math.round((totalBaseline / baselinedRows.length) * 10) / 10 : 0,
       avgActualMin: totalRuns ? Math.round((totalActual / totalRuns) * 10) / 10 : 0,
       totalTimeSavedMin: Math.round(timeSaved * 10) / 10,
       timeSavedPct: totalBaseline > 0 ? Math.round((timeSaved / totalBaseline) * 1000) / 10 : 0,
-      avgAutomationPct: totalRuns ? Math.round((totalAuto / (totalRuns * 10)) * 1000) / 10 : 0,
+      avgAutomationPct: autoCount > 0 ? Math.round((totalAuto / (autoCount * 10)) * 1000) / 10 : 0,
     },
   };
 }
