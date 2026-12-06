@@ -40,11 +40,11 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   { name: "Private Key Block", re: /BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY/ },
   {
     name: "Hardcoded Secret Assignment",
-    re: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_]*?(?:API_?KEY|ACCESS_?TOKEN|SECRET_?KEY|CLIENT_?SECRET))\s*[:=]\s*["'][A-Za-z0-9_/+=-]{16,}["']/i,
+    re: /(?:^|[^A-Za-z0-9])(?:[A-Za-z0-9_]*?(?:API_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|BEARER_?TOKEN|GITHUB_?TOKEN|SECRET_?KEY|CLIENT_?SECRET|SIGNING_?SECRET|WEBHOOK_?SECRET|PRIVATE_?KEY|(?:DB|DATABASE)_?PASSWORD))\s*[:=]\s*["'][A-Za-z0-9_/+=-]{16,}["']/i,
   },
   {
     name: "Hardcoded Env Secret",
-    re: /\b[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\s*=\s*[A-Za-z0-9_/+=-]{16,}(?=\s|$|#)/,
+    re: /\b[A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|BEARER_TOKEN|GITHUB_TOKEN|SECRET_KEY|CLIENT_SECRET|SIGNING_SECRET|WEBHOOK_SECRET|PRIVATE_KEY|(?:DB|DATABASE)_PASSWORD)\s*=\s*[A-Za-z0-9_/+=-]{16,}(?=\s|$|#)/,
   },
 ];
 

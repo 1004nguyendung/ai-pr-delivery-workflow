@@ -15,6 +15,8 @@ import { parseBacklogTarget } from "../ticket-intake.js";
 import {
   expandHomePath,
   loadConfig,
+  resolveProfileApp,
+  resolveProfileApps,
   resolveProfileProjectDir,
   saveConfig,
   type DeliveryConfig,
@@ -24,6 +26,7 @@ import {
 export type JobAction =
   | "ticket-fetch"
   | "pr-intake"
+  | "pr-reply"
   | "openspec-init-local"
   | "openspec-validate"
   | "openspec-scaffold"
@@ -84,19 +87,62 @@ export interface JobEvent {
 }
 
 const ACTION_MILESTONES: Record<string, string[]> = {
-  "ticket-fetch": ["Fetch Backlog Ticket", "Render Structured Context"],
+  "ticket-fetch": ["Fetch / Comment Backlog Ticket", "Render Structured Context"],
   "pr-intake": ["Query GraphQL & CI", "Evaluate Hard Gates"],
+  "pr-reply": ["Post Review Thread Reply", "Confirm GitHub Thread State"],
   "openspec-init-local": ["Bootstrap Local OpenSpec", "Exclude in .git/info/exclude"],
   "openspec-validate": ["Run OpenSpec Strict Validation", "Verify Scenarios & Schema"],
   "openspec-scaffold": ["Parse OpenSpec Scenarios", "Write Playwright Verify Script"],
   "openspec-archive": ["Archive OpenSpec Change", "Merge Delta Specs"],
   "auth-save": ["Launch Login Browser", "Save Authenticated Session"],
   "security-scan": ["Scan Patterns & Files", "Verify Clean"],
-  "run-tests": ["Build TypeScript", "Execute Unified Test Suite"],
+  "run-tests": ["Prepare Test Runner", "Execute Test Suite"],
   "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
   "visual-verify-run": ["Check Target Environment", "Record Browser & Capture ACs", "Audit Network Origin"],
   "evidence-upload": ["Upload Evidence to Backlog / PR", "Post Summary & Cleanup"],
 };
+
+export function detectProjectTestCommand(projectDir: string): string | null {
+  const dir = path.resolve(projectDir);
+  if (!fs.existsSync(dir)) return null;
+
+  const pkgPath = path.join(dir, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { scripts?: Record<string, string> };
+      if (pkg?.scripts?.test && !pkg.scripts.test.includes("no test specified")) {
+        if (fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) return "pnpm test";
+        if (fs.existsSync(path.join(dir, "yarn.lock"))) return "yarn test";
+        if (fs.existsSync(path.join(dir, "bun.lockb")) || fs.existsSync(path.join(dir, "bun.lock"))) return "bun test";
+        return "npm test";
+      }
+    } catch {
+      // ignore malformed package.json
+    }
+  }
+  if (fs.existsSync(path.join(dir, "gradlew")) || fs.existsSync(path.join(dir, "gradlew.bat"))) {
+    return process.platform === "win32" ? "gradlew.bat test" : "./gradlew test";
+  }
+  if (fs.existsSync(path.join(dir, "pom.xml"))) return "mvn test";
+  if (fs.existsSync(path.join(dir, "go.mod"))) return "go test ./...";
+  if (fs.existsSync(path.join(dir, "Cargo.toml"))) return "cargo test";
+  if (
+    fs.existsSync(path.join(dir, "pytest.ini")) ||
+    fs.existsSync(path.join(dir, "pyproject.toml")) ||
+    fs.existsSync(path.join(dir, "conftest.py"))
+  ) {
+    return "pytest";
+  }
+  if (fs.existsSync(path.join(dir, "Makefile"))) {
+    try {
+      const mk = fs.readFileSync(path.join(dir, "Makefile"), "utf-8");
+      if (/^test\s*:/m.test(mk)) return "make test";
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
 
 const MAX_STORED_JOBS = 100;
 
@@ -226,9 +272,7 @@ export class JobRunner {
       const explicitDir = expandHomePath(String(params.projectDir || ""));
       if (explicitDir && fs.existsSync(explicitDir)) return explicitDir;
       const layer = String(params.repoLayer || "").toLowerCase();
-      if (layer === "be" && profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
-      if (layer === "fe" && profile.feCwd && fs.existsSync(profile.feCwd)) return profile.feCwd;
-      return resolveProfileProjectDir(profile, this.repoRoot);
+      return resolveProfileProjectDir(profile, this.repoRoot, layer);
     };
 
     if (action === "ticket-fetch") {
@@ -237,12 +281,39 @@ export class JobRunner {
         String(params.space || config.integrations?.backlogSpaceHost || "")
       );
       const args = [cli, "ticket", target.issueKey, "--space", target.spaceHost];
+      const comment = String(params.comment || "").trim();
+      if (comment) {
+        args.push("--comment", comment);
+      } else if (params.downloadAttachments) {
+        const explicitDir = expandHomePath(String(params.attachmentsDir || ""));
+        const attDir = explicitDir || path.join(config.evidenceRoot, `ticket-${target.issueKey}-attachments`);
+        args.push("--attachments-dir", attDir);
+      }
       return {
         cmd: "node",
         args,
         cwd: this.repoRoot,
         env,
-        label: `Backlog Ticket ${target.issueKey}`,
+        label: comment ? `Backlog Comment ${target.issueKey}` : `Backlog Ticket ${target.issueKey}`,
+        evidenceRunId: null,
+      };
+    }
+
+    if (action === "pr-reply") {
+      const threadId = String(params.threadId || "").trim();
+      const body = String(params.body || "").trim();
+      if (!threadId) throw new Error("PR Reply requires a GraphQL review thread ID (PRRT_...).");
+      if (!body) throw new Error("PR Reply requires a non-empty reply message.");
+      const args = [cli, "reply", "--thread-id", threadId, "--body", body];
+      if (params.resolve) args.push("--resolve");
+      const hostname = String(params.hostname || "").trim();
+      if (hostname && hostname !== "github.com") args.push("--hostname", hostname);
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `PR Reply (${threadId.slice(0, 14)}${params.resolve ? " + resolve" : ""})`,
         evidenceRunId: null,
       };
     }
@@ -349,24 +420,36 @@ export class JobRunner {
 
     if (action === "auth-save") {
       const isGithub = String(params.target || "").toLowerCase() === "github";
+      const requestedAppId = String(params.appId || "").trim().toLowerCase();
+      const targetApp = !isGithub && requestedAppId ? resolveProfileApp(profile, requestedAppId) : null;
+      const fallbackApp = !isGithub && !targetApp ? resolveProfileApps(profile)[0] || null : null;
+      const activeApp = targetApp || fallbackApp;
+
       const targetUrl = isGithub
         ? String(params.url || "https://github.com/login").trim()
-        : String(params.url || profile.feUrl || "").trim();
+        : String(params.url || activeApp?.url || profile.feUrl || "").trim();
       if (!targetUrl) {
-        throw new Error("Auth Save requires Frontend URL in profile settings (or explicit params.url).");
+        throw new Error(
+          requestedAppId
+            ? `App '${requestedAppId}' has no URL configured in Apps & Environments.`
+            : "Auth Save requires a Frontend App URL in workspace settings (or explicit params.url)."
+        );
       }
+      const appSlug = activeApp ? activeApp.id : profile.id;
       const outPath = isGithub
         ? expandHomePath(String(params.out || config.integrations?.githubAuthState || "")) ||
           path.join(os.homedir(), ".pr-delivery-github.auth.json")
-        : expandHomePath(String(params.out || profile.storageState || "")) ||
-          path.join(config.evidenceRoot, `${profile.id}.auth.json`);
+        : expandHomePath(String(params.out || activeApp?.storageState || profile.storageState || "")) ||
+          path.join(config.evidenceRoot, `${profile.id}-${appSlug}.auth.json`);
       const cfgPath = this.configPath;
       return {
         cmd: "node",
         args: [cli, "auth-save", "--url", targetUrl, "--out", outPath],
         cwd: this.repoRoot,
         env,
-        label: isGithub ? "Save GitHub Auth Session" : `Save Auth Session (${profile.name})`,
+        label: isGithub
+          ? "Save GitHub Auth Session"
+          : `Save Auth Session (${activeApp ? activeApp.name : profile.name})`,
         evidenceRunId: null,
         onSuccess: () => {
           if (!fs.existsSync(outPath)) return;
@@ -377,9 +460,20 @@ export class JobRunner {
               saveConfig(latest, cfgPath);
             } else {
               const targetProfile = latest.profiles.find((p) => p.id === profile.id);
-              if (targetProfile && targetProfile.storageState !== outPath) {
-                targetProfile.storageState = outPath;
-                saveConfig(latest, cfgPath);
+              if (targetProfile) {
+                const matchedApp =
+                  requestedAppId && Array.isArray(targetProfile.apps)
+                    ? targetProfile.apps.find((a) => a.id.toLowerCase() === requestedAppId)
+                    : Array.isArray(targetProfile.apps) && targetProfile.apps.length > 0 && activeApp
+                      ? targetProfile.apps.find((a) => a.id === activeApp.id)
+                      : null;
+                if (matchedApp) {
+                  matchedApp.storageState = outPath;
+                  saveConfig(latest, cfgPath);
+                } else if (targetProfile.storageState !== outPath) {
+                  targetProfile.storageState = outPath;
+                  saveConfig(latest, cfgPath);
+                }
               }
             }
           } catch {
@@ -392,8 +486,16 @@ export class JobRunner {
     if (action === "security-scan") {
       const explicitDir = expandHomePath(String(params.targetDir || ""));
       const layer = String(params.repoLayer || "").toLowerCase();
-      const layerDir = layer === "be" ? profile.beCwd : layer === "fe" ? profile.feCwd : "";
-      const targetDir = explicitDir || layerDir || profile.feCwd || profile.beCwd || this.repoRoot;
+      let layerDir = "";
+      if (layer === "be" || layer === "backend") {
+        layerDir = profile.beCwd;
+      } else if (layer && layer !== "fe") {
+        const app = resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer);
+        layerDir = app?.cwd || "";
+      } else if (layer === "fe") {
+        layerDir = resolveProfileApps(profile).find((a) => a.cwd)?.cwd || profile.feCwd;
+      }
+      const targetDir = explicitDir || layerDir || resolveProfileProjectDir(profile, this.repoRoot);
       if (!fs.existsSync(targetDir)) {
         throw new Error(`Security scan target directory does not exist: ${targetDir}`);
       }
@@ -413,15 +515,29 @@ export class JobRunner {
     }
 
     if (action === "run-tests") {
+      const layer = String(params.repoLayer || "").toLowerCase();
       const targetDir = resolveTargetDir();
-      const customCmd = String(profile.testCmd || "").trim();
-      if (customCmd) {
+      const matchedApp =
+        layer && layer !== "be" && layer !== "backend" && layer !== "fe"
+          ? resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer)
+          : null;
+      const layerCmd =
+        layer === "be" || layer === "backend"
+          ? String(profile.beTestCmd || profile.testCmd || "").trim()
+          : matchedApp
+            ? String(matchedApp.testCmd || profile.feTestCmd || profile.testCmd || "").trim()
+            : layer === "fe"
+              ? String(profile.feTestCmd || profile.testCmd || "").trim()
+              : String(profile.testCmd || profile.feTestCmd || profile.beTestCmd || "").trim();
+      const isExternalRepo = path.resolve(targetDir) !== path.resolve(this.repoRoot);
+      const resolvedCmd = layerCmd || (isExternalRepo ? detectProjectTestCommand(targetDir) : null);
+      if (resolvedCmd) {
         return {
-          cmd: customCmd,
+          cmd: resolvedCmd,
           args: [],
           cwd: targetDir,
           env,
-          label: `Project Tests (${path.basename(targetDir)})`,
+          label: `Project Tests (${path.basename(targetDir)}: ${resolvedCmd})`,
           evidenceRunId: null,
           shell: true,
         };
@@ -432,7 +548,7 @@ export class JobRunner {
         args: ["test"],
         cwd: this.repoRoot,
         env,
-        label: "Workflow Self-Tests (ai-pr-delivery-workflow)",
+        label: "Workflow Self-Tests (pr-delivery)",
         evidenceRunId: null,
         shell: process.platform === "win32",
       };
@@ -454,20 +570,45 @@ export class JobRunner {
     if (action === "visual-verify-run") {
       const script = expandHomePath(String(params.verifyScript || profile.verifyScript || ""));
       if (!script) {
-        throw new Error("Visual Verify requires a verify script path in profile settings.");
+        throw new Error("Visual Verify requires a verify script path in workspace settings.");
       }
       const runId = `${profile.id}-${Date.now()}`;
       const outDir = path.join(config.evidenceRoot, runId);
       const args = [cli, "verify", script, "--env-mode", profile.envMode, "--out-dir", outDir];
-      if (profile.feUrl) args.push("--fe-url", profile.feUrl);
+
+      const portPolicy = String(params.portPolicy || profile.portPolicy || "strict").trim();
+      if (portPolicy) args.push("--port-policy", portPolicy);
+      if (params.allowForeignPort) args.push("--allow-foreign-port");
+
+      const configuredApps = resolveProfileApps(profile);
+      const requestedApps = Array.isArray(params.apps)
+        ? params.apps.map((a) => String(a).trim()).filter(Boolean)
+        : String(params.apps || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+      if (requestedApps.length > 0) {
+        // Validate every requested app exists upfront (Wrong-App Guard)
+        for (const appId of requestedApps) resolveProfileApp(profile, appId);
+        args.push("--profile", profile.id, "--apps", requestedApps.join(","));
+      } else if (Array.isArray(profile.apps) && profile.apps.length > 0) {
+        const readyAppIds = configuredApps.filter((a) => Boolean(a.url)).map((a) => a.id);
+        if (readyAppIds.length > 0) {
+          args.push("--profile", profile.id, "--apps", readyAppIds.join(","));
+        }
+      } else {
+        if (profile.feUrl) args.push("--fe-url", profile.feUrl);
+        if (profile.feHealthUrl) args.push("--fe-health-url", profile.feHealthUrl);
+        if (profile.feCmd) args.push("--fe-cmd", profile.feCmd);
+        if (profile.feCwd) args.push("--fe-cwd", profile.feCwd);
+        if (profile.storageState) args.push("--storage-state", profile.storageState);
+      }
+
       if (profile.beUrl) args.push("--be-url", profile.beUrl);
-      if (profile.feHealthUrl) args.push("--fe-health-url", profile.feHealthUrl);
       if (profile.beHealthUrl) args.push("--be-health-url", profile.beHealthUrl);
-      if (profile.feCmd) args.push("--fe-cmd", profile.feCmd);
-      if (profile.feCwd) args.push("--fe-cwd", profile.feCwd);
       if (profile.beCmd) args.push("--be-cmd", profile.beCmd);
       if (profile.beCwd) args.push("--be-cwd", profile.beCwd);
-      if (profile.storageState) args.push("--storage-state", profile.storageState);
       if (profile.ignoreOrigins) args.push("--ignore-origin", profile.ignoreOrigins);
       const autoLogTask = String(params.autoLogTask || "").trim();
       if (autoLogTask) args.push("--auto-log-task", autoLogTask);
@@ -476,12 +617,14 @@ export class JobRunner {
       if (params.allowFailedAc) args.push("--allow-failed-ac");
       if (params.allowZeroAc) args.push("--allow-zero-ac");
       if (params.headed) args.push("--headed");
+
+      const scopeTag = requestedApps.length > 0 ? requestedApps.join("+") : profile.name;
       return {
         cmd: "node",
         args,
         cwd: this.repoRoot,
         env,
-        label: `Visual Verify (${profile.name} · ${profile.envMode})`,
+        label: `Visual Verify (${scopeTag} · ${profile.envMode} · ${portPolicy})`,
         evidenceRunId: runId,
       };
     }
@@ -506,8 +649,11 @@ export class JobRunner {
       if (pr) args.push("--pr", pr);
       const ghAuth = expandHomePath(String(params.githubAuth || ""));
       if (ghAuth) args.push("--github-auth", ghAuth);
+      const maxFileMb = Number(params.maxFileMb);
+      if (Number.isFinite(maxFileMb) && maxFileMb > 0) args.push("--max-file-mb", String(maxFileMb));
       if (params.updatePrBody) args.push("--update-pr-body");
       if (params.cleanup) args.push("--cleanup");
+      if (params.headed) args.push("--headed");
       return {
         cmd: "node",
         args,

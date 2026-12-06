@@ -3,342 +3,502 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="dark light" />
-  <title>AI PR Delivery — Local Control Console</title>
+  <meta name="color-scheme" content="dark" />
+  <title>Delivery Console — Local Control Plane</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366f1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='4 17 10 11 4 5'/><line x1='12' y1='19' x2='20' y2='19'/></svg>" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-dot" aria-hidden="true"></span>
-      <div>
-        <h1>AI PR Delivery Console</h1>
-        <p class="subtitle">OpenSpec · Realtime Env · SSE Logs · Visual Evidence Board</p>
-      </div>
-    </div>
-    <div class="topbar-controls">
-      <label class="inline-select">
-        <span>Profile</span>
-        <select id="header-profile-select" aria-label="Active project profile"></select>
-      </label>
-      <div class="health-pills" aria-live="polite">
-        <span id="pill-fe" class="pill pill-muted">FE: NOT SET</span>
-        <span id="pill-be" class="pill pill-muted">BE: NOT SET</span>
-      </div>
-      <button type="button" id="btn-ping-health" class="btn btn-secondary">Ping FE/BE</button>
-    </div>
-  </header>
-
-  <main class="shell">
-    <div class="tablist" role="tablist" aria-label="Console sections">
-      <button type="button" role="tab" id="tab-runner" aria-selected="true" data-panel="panel-runner">Live Runner &amp; OpenSpec</button>
-      <button type="button" role="tab" id="tab-env" aria-selected="false" data-panel="panel-env">Realtime Env (4-Step)</button>
-      <button type="button" role="tab" id="tab-evidence" aria-selected="false" data-panel="panel-evidence">Visual Evidence Board</button>
-      <button type="button" role="tab" id="tab-logs" aria-selected="false" data-panel="panel-logs">Usage Logs &amp; Metrics</button>
-    </div>
-
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-
-    <!-- PANEL 1: LIVE RUNNER, VIBE-CODE FLOW & OPENSPEC -->
-    <section id="panel-runner" role="tabpanel" aria-labelledby="tab-runner">
-      <div class="vibe-strip" aria-label="Vibe-code workflow guide">
-        <strong>Workflow Flow:</strong>
-        <span>1. Điền 4 ô Env</span>
-        <span class="sep">&rarr;</span>
-        <span>2. Chat AI <code>bug / task / epic / pr / qa</code> (Phase 0 Q&amp;A)</span>
-        <span class="sep">&rarr;</span>
-        <span>3. OpenSpec <code>init-local</code> &amp; <code>validate</code></span>
-        <span class="sep">&rarr;</span>
-        <span>4. Xem Video &amp; AC Board</span>
-        <span class="sep">&rarr;</span>
-        <span>5. Push &amp; Archive</span>
-      </div>
-
-      <div class="panel-inner grid-runner">
-        <div class="card">
-          <h2>Workflow Actions</h2>
-          <p class="muted">Hot-reads active profile from <code>~/.pr-delivery-config.json</code>.</p>
-
-          <div class="action-group">
-            <h3>1. OpenSpec Spec-Driven Changes</h3>
-            <div class="row-inputs">
-              <label class="inline-select">
-                <span>Repo</span>
-                <select id="run-repo-layer" aria-label="Target repository layer">
-                  <option value="fe">FE Repo (default)</option>
-                  <option value="be">BE Repo</option>
-                </select>
-              </label>
-              <div id="openspec-summary" class="openspec-box" style="flex:1">Loading OpenSpec workspace…</div>
-            </div>
-            <div class="row-actions mt-sm">
-              <select id="openspec-change-select" aria-label="Select OpenSpec change"></select>
-              <button type="button" id="btn-run-openspec" class="btn btn-primary">Validate --strict</button>
-              <button type="button" id="btn-scaffold-openspec" class="btn btn-secondary">Scaffold</button>
-              <button type="button" id="btn-init-openspec" class="btn btn-secondary">Init Local</button>
-              <button type="button" id="btn-archive-openspec" class="btn btn-secondary">Archive</button>
-              <button type="button" id="btn-refresh-openspec" class="btn btn-secondary">Refresh</button>
-            </div>
-          </div>
-
-          <div class="action-group">
-            <h3>2. Backlog Ticket &amp; PR Intake (Phase 0 / Step 1)</h3>
-            <div class="row-inputs">
-              <input id="run-ticket" type="text" placeholder="Backlog URL or KEY-123" />
-              <button type="button" id="btn-run-ticket" class="btn btn-secondary">Fetch Ticket</button>
-            </div>
-            <div class="row-inputs mt-sm">
-              <input id="run-repo" type="text" placeholder="GitHub PR URL or owner/repo" />
-              <input id="run-pr" type="number" min="1" placeholder="PR #" class="w-sm" />
-              <label class="check-inline"><input id="run-strict" type="checkbox" checked /> Strict</label>
-              <button type="button" id="btn-run-intake" class="btn btn-primary">Run Intake</button>
-            </div>
-          </div>
-
-          <div class="action-group">
-            <h3>3. Visual Verify Recording (Cursor · Subtitles · Origin Proof)</h3>
-            <div class="row-actions">
-              <button type="button" id="btn-run-verify" class="btn btn-primary">Run Profile Verify</button>
-              <button type="button" id="btn-run-demo" class="btn btn-secondary">Run Full-Stack Demo</button>
-              <button type="button" id="btn-auth-save" class="btn btn-secondary">Save App Auth</button>
-              <button type="button" id="btn-auth-save-github" class="btn btn-secondary">Save GitHub Auth</button>
-              <label class="check-inline"><input id="run-require-api" type="checkbox" checked /> Require API</label>
-              <label class="check-inline"><input id="run-allow-5xx" type="checkbox" /> Allow 5xx</label>
-              <label class="check-inline"><input id="run-allow-failed-ac" type="checkbox" /> Allow Failed AC (Before)</label>
-              <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed</label>
-            </div>
-          </div>
-
-          <div class="action-group">
-            <h3>4. Security &amp; Automated Tests</h3>
-            <div class="row-inputs">
-              <input id="run-auto-log-task" type="text" placeholder="Optional Auto-Log Task Ref on FAIL (e.g. PROJ-123)" />
-            </div>
-            <div class="row-actions mt-sm">
-              <button type="button" id="btn-run-sec" class="btn btn-secondary">Security Scan</button>
-              <button type="button" id="btn-run-sec-staged" class="btn btn-secondary">Scan --staged</button>
-              <button type="button" id="btn-run-tests" class="btn btn-secondary">Run Tests</button>
-            </div>
-          </div>
-
-          <div class="jobs-list-wrap">
-            <h3>Recent Jobs</h3>
-            <ul id="jobs-list" class="jobs-list"></ul>
+  <div class="app-shell">
+    <!-- LEFT NAVIGATION RAIL -->
+    <aside class="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          </span>
+          <div class="brand-copy">
+            <strong>Delivery Console</strong>
+            <span>Local Control Plane</span>
           </div>
         </div>
 
-        <div class="card terminal-card">
-          <div class="terminal-head">
-            <div>
-              <h2 id="active-job-title">Live Stream &amp; Milestone Stepper</h2>
-              <p id="active-job-meta" class="muted">Start or select a job to view deterministic phase progress and SSE logs.</p>
-            </div>
-            <div class="row-actions">
-              <button type="button" id="btn-open-job-evidence" class="btn btn-primary" hidden>Open Visual Board</button>
-              <button type="button" id="btn-stop-job" class="btn btn-danger" disabled>Stop Job</button>
-            </div>
-          </div>
+        <label class="ws-picker">
+          <span class="field-caption">Workspace</span>
+          <select id="header-profile-select" aria-label="Active workspace profile"></select>
+        </label>
+      </div>
 
-          <ol id="milestone-stepper" class="milestone-stepper" aria-label="Job milestones">
-            <li class="ms-item">Ready — waiting for action</li>
-          </ol>
+      <nav class="nav-list" role="tablist" aria-label="Console views">
+        <button type="button" role="tab" id="tab-runner" class="nav-btn" aria-selected="true" data-panel="panel-runner">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
+          <span>Workspace</span>
+        </button>
+        <button type="button" role="tab" id="tab-env" class="nav-btn" aria-selected="false" data-panel="panel-env">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span>Apps &amp; Env</span>
+        </button>
+        <button type="button" role="tab" id="tab-evidence" class="nav-btn" aria-selected="false" data-panel="panel-evidence">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"></path></svg>
+          <span>Visual Evidence</span>
+        </button>
+        <button type="button" role="tab" id="tab-logs" class="nav-btn" aria-selected="false" data-panel="panel-logs">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+          <span>Delivery Metrics</span>
+        </button>
+      </nav>
 
-          <pre id="terminal-output" class="terminal-output" tabindex="0" aria-live="off">Ready.</pre>
+      <div class="sidebar-health">
+        <div class="health-head">
+          <span class="field-caption">Live Services</span>
+          <button type="button" id="btn-ping-health" class="btn-link">Ping</button>
+        </div>
+        <div id="health-pills-list" class="health-stack" aria-live="polite">
+          <div class="health-row"><span class="dot dot-muted"></span><span>Loading…</span></div>
         </div>
       </div>
-    </section>
 
-    <!-- PANEL 2: VIBE-CODE SIMPLIFIED REALTIME ENV (4 ESSENTIAL FIELDS + COLLAPSIBLE ADVANCED) -->
-    <section id="panel-env" role="tabpanel" aria-labelledby="tab-env" hidden>
-      <div class="panel-inner">
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <h2>Realtime Environment Setup (4 Essential Fields)</h2>
-              <p class="muted">Chỉ cần điền 4 ô cơ bản bên dưới là chạy được ngay. Lưu ngoài Git tại <code id="config-path-label">~/.pr-delivery-config.json</code> (mode <code>0600</code>).</p>
-            </div>
-            <div class="row-actions">
-              <button type="button" id="btn-new-profile" class="btn btn-secondary">+ New Profile</button>
-              <button type="button" id="btn-delete-profile" class="btn btn-danger">Delete</button>
-              <button type="button" id="btn-save-config" class="btn btn-primary">Save Settings</button>
-            </div>
+      <div class="sidebar-foot">
+        <span class="foot-meta">127.0.0.1 · Local-only</span>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <div class="main-area">
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- PANEL 1: WORKSPACE & LIVE RUNNER -->
+      <section id="panel-runner" class="view-panel" role="tabpanel" aria-labelledby="tab-runner">
+        <header class="view-header">
+          <div>
+            <h1>Workspace Runner</h1>
+            <p class="view-sub">Run OpenSpec, Ticket/PR intake, multi-app visual verification, security scans, and tests.</p>
           </div>
+          <div class="header-badges">
+            <span id="badge-env-mode" class="tag tag-neutral">fe-local-be-dev</span>
+            <span id="badge-port-policy" class="tag tag-accent">port: strict</span>
+          </div>
+        </header>
 
-          <form id="env-form" class="form-grid" novalidate>
-            <label>
-              <span>1. Profile Name</span>
-              <input id="f-name" type="text" placeholder="e.g. WebApp Local" required />
+        <!-- Multi-App Scope Bar -->
+        <div class="scope-bar">
+          <div class="scope-group">
+            <span class="field-caption">Verify Apps</span>
+            <div id="verify-apps-chips" class="chip-row" aria-label="Select frontend apps for verification"></div>
+          </div>
+          <div class="scope-controls">
+            <label class="inline-field">
+              <span>Repo Target</span>
+              <select id="run-repo-layer" aria-label="Target repository or app"></select>
             </label>
-            <label>
-              <span>2. Environment Mode (Real Target Topology)</span>
-              <select id="f-envMode">
-                <option value="fe-local-be-dev">fe-local-be-dev — Chỉ chạy FE local -&gt; trỏ BE Dev</option>
-                <option value="fullstack-local">fullstack-local — Chạy song song CẢ FE local + BE local</option>
-                <option value="deployed">deployed — Truy cập thẳng domain đã deploy</option>
+            <label class="inline-field">
+              <span>Port Policy</span>
+              <select id="run-port-policy" aria-label="Port conflict policy">
+                <option value="strict">strict (block foreign port)</option>
+                <option value="ephemeral">ephemeral (parallel free ports)</option>
+                <option value="replace">replace (reclaim port)</option>
               </select>
             </label>
-            <label>
-              <span>3. Frontend URL (Domain hoặc http://localhost:PORT)</span>
-              <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
-            </label>
-            <label>
-              <span>4. Backend URL (BE Dev API hoặc http://localhost:PORT)</span>
-              <input id="f-beUrl" type="url" placeholder="https://dev-api.example.com or http://localhost:8080" />
-            </label>
-
-            <details class="span-2 advanced-box">
-              <summary>Advanced Settings (Optional — Auto-spawn, Auth Session, GitHub Repo, Webhook)</summary>
-              <div class="form-grid mt-md">
-                <label>
-                  <span>Default GitHub Repo (owner/repo)</span>
-                  <input id="f-repo" type="text" placeholder="org/frontend-repo" />
-                </label>
-                <label>
-                  <span>Auth Storage State (*.auth.json)</span>
-                  <input id="f-storageState" type="text" placeholder="/tmp/dev.auth.json" />
-                </label>
-                <label>
-                  <span>Frontend Health URL (override)</span>
-                  <input id="f-feHealthUrl" type="url" placeholder="http://localhost:5173" />
-                </label>
-                <label>
-                  <span>Backend Health URL (override)</span>
-                  <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/health" />
-                </label>
-                <label>
-                  <span>Frontend Start Command (auto-spawn)</span>
-                  <input id="f-feCmd" type="text" placeholder="npm run dev -- --port 5173" />
-                </label>
-                <label>
-                  <span>Frontend Working Directory</span>
-                  <input id="f-feCwd" type="text" placeholder="/path/to/frontend" />
-                </label>
-                <label>
-                  <span>Backend Start Command (auto-spawn)</span>
-                  <input id="f-beCmd" type="text" placeholder="./gradlew bootRun" />
-                </label>
-                <label>
-                  <span>Backend Working Directory</span>
-                  <input id="f-beCwd" type="text" placeholder="/path/to/backend" />
-                </label>
-                <label class="span-2">
-                  <span>Visual Verify Script Path (.mjs)</span>
-                  <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
-                </label>
-                <label>
-                  <span>Ignored Third-Party Origins (CSV, optional)</span>
-                  <input id="f-ignoreOrigins" type="text" placeholder="auth0.com, api.stripe.com" />
-                </label>
-                <label>
-                  <span>Project Test Command (override for Run Tests)</span>
-                  <input id="f-testCmd" type="text" placeholder="yarn test (blank = workflow self-tests)" />
-                </label>
-                <label>
-                  <span>Evidence Output Root Directory</span>
-                  <input id="f-evidenceRoot" type="text" />
-                </label>
-                <label>
-                  <span>Usage Log File Path</span>
-                  <input id="f-usageLogFile" type="text" />
-                </label>
-                <label>
-                  <span>Backlog Space Host (for <code>pr-delivery ticket</code>)</span>
-                  <input id="f-backlogSpaceHost" type="text" placeholder="your-team.backlog.com" />
-                </label>
-                <label>
-                  <span>Backlog API Key (stored 0600, masked)</span>
-                  <div class="row-inputs">
-                    <input id="f-backlogApiKey" type="password" autocomplete="off" placeholder="Paste API key (leave blank to keep)" />
-                    <button type="button" id="btn-clear-backlog-key" class="btn btn-secondary btn-sm">Clear</button>
-                  </div>
-                </label>
-                <label class="span-2">
-                  <span>GitHub Auth State (*.auth.json — optional for inline PR image/video upload)</span>
-                  <input id="f-githubAuthState" type="text" placeholder="~/.pr-delivery-github.auth.json" />
-                </label>
-                <label class="span-2">
-                  <span>Slack Error Alert Webhook URL (stored 0600, masked)</span>
-                  <div class="row-inputs">
-                    <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/..." />
-                    <button type="button" id="btn-clear-webhook" class="btn btn-secondary btn-sm">Clear</button>
-                  </div>
-                </label>
-              </div>
-            </details>
-          </form>
+          </div>
         </div>
-      </div>
-    </section>
 
-    <!-- PANEL 3: EXECUTIVE VISUAL EVIDENCE BOARD -->
-    <section id="panel-evidence" role="tabpanel" aria-labelledby="tab-evidence" hidden>
-      <div class="panel-inner">
-        <div class="card">
-          <div class="section-head">
-            <div>
-              <h2 id="evidence-run-title">Visual Evidence Board</h2>
-              <p class="muted">Video có con trỏ + phụ đề đồng bộ trực tiếp với từng AC card &amp; API network proof.</p>
+        <div class="runner-grid">
+          <div class="controls-col">
+            <!-- 1. OpenSpec -->
+            <div class="panel-card">
+              <div class="card-head">
+                <h2>OpenSpec Changes</h2>
+                <button type="button" id="btn-refresh-openspec" class="btn btn-ghost btn-xs">Refresh</button>
+              </div>
+              <div id="openspec-summary" class="status-note">Loading workspace…</div>
+              <div class="stack-sm mt-sm">
+                <select id="openspec-change-select" aria-label="Select OpenSpec change"></select>
+                <div class="btn-row">
+                  <button type="button" id="btn-run-openspec" class="btn btn-primary btn-sm">Validate --strict</button>
+                  <button type="button" id="btn-scaffold-openspec" class="btn btn-secondary btn-sm">Scaffold</button>
+                  <button type="button" id="btn-init-openspec" class="btn btn-secondary btn-sm">Init Local</button>
+                  <button type="button" id="btn-archive-openspec" class="btn btn-ghost btn-sm">Archive</button>
+                </div>
+              </div>
             </div>
-            <div class="row-actions">
-              <select id="evidence-run-select" aria-label="Select evidence run"></select>
-              <button type="button" id="btn-refresh-evidence" class="btn btn-secondary">Refresh</button>
-              <button type="button" id="btn-open-evidence-folder" class="btn btn-secondary">Open Folder</button>
-              <button type="button" id="btn-copy-table" class="btn btn-primary">Copy PR Markdown</button>
-              <button type="button" id="btn-delete-evidence" class="btn btn-danger">Delete Local</button>
+
+            <!-- 2. Ticket & PR -->
+            <div class="panel-card">
+              <div class="card-head">
+                <h2>Backlog &amp; Pull Request</h2>
+              </div>
+              <div class="input-row">
+                <input id="run-ticket" type="text" placeholder="Backlog URL or KEY-123" />
+                <button type="button" id="btn-run-ticket" class="btn btn-secondary btn-sm">Fetch</button>
+              </div>
+              <div class="check-row mt-xs">
+                <label class="check-inline"><input id="run-ticket-attachments" type="checkbox" /> Download attachments</label>
+              </div>
+
+              <div class="input-row mt-sm">
+                <input id="run-repo" type="text" placeholder="GitHub PR URL or owner/repo" />
+                <input id="run-pr" type="number" min="1" placeholder="#" class="w-num" />
+                <button type="button" id="btn-run-intake" class="btn btn-primary btn-sm">Intake</button>
+              </div>
+              <div class="check-row mt-xs">
+                <label class="check-inline"><input id="run-strict" type="checkbox" checked /> Strict PR gates</label>
+              </div>
+
+              <details class="disclosure mt-sm">
+                <summary>Post Backlog comment or reply to PR thread</summary>
+                <div class="disclosure-body">
+                  <label class="field-label">Backlog comment (uses Ticket above)</label>
+                  <textarea id="run-ticket-comment" rows="2" placeholder="Paste Q&amp;A table or update comment…"></textarea>
+                  <div class="btn-row mt-xs">
+                    <button type="button" id="btn-post-ticket-comment" class="btn btn-secondary btn-xs">Post Backlog Comment</button>
+                  </div>
+
+                  <div class="divider"></div>
+                  <label class="field-label">Reply / resolve GitHub PR thread</label>
+                  <div class="input-row">
+                    <input id="run-reply-thread-id" type="text" placeholder="Thread ID (PRRT_…)" />
+                    <label class="check-inline"><input id="run-reply-resolve" type="checkbox" /> Resolve</label>
+                  </div>
+                  <textarea id="run-reply-body" rows="2" class="mt-xs" placeholder="FIX commit SHA or REFUTE rationale with file:line…"></textarea>
+                  <div class="btn-row mt-xs">
+                    <button type="button" id="btn-run-reply" class="btn btn-secondary btn-xs">Post Thread Reply</button>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- 3. Visual Verify -->
+            <div class="panel-card">
+              <div class="card-head">
+                <h2>Visual Verification</h2>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-run-verify" class="btn btn-primary btn-sm">Run Visual Verify</button>
+                <button type="button" id="btn-run-demo" class="btn btn-secondary btn-sm">Full-Stack Demo</button>
+              </div>
+              <div class="btn-row mt-xs">
+                <button type="button" id="btn-auth-save" class="btn btn-ghost btn-xs">Save Selected App Auth</button>
+                <button type="button" id="btn-auth-save-github" class="btn btn-ghost btn-xs">Save GitHub Auth</button>
+              </div>
+              <details class="disclosure mt-sm">
+                <summary>Verification flags</summary>
+                <div class="disclosure-body check-grid">
+                  <label class="check-inline"><input id="run-require-api" type="checkbox" checked /> Require live API calls</label>
+                  <label class="check-inline"><input id="run-allow-5xx" type="checkbox" /> Allow 5xx responses</label>
+                  <label class="check-inline"><input id="run-allow-failed-ac" type="checkbox" /> Allow failed AC (Before)</label>
+                  <label class="check-inline"><input id="run-headed" type="checkbox" /> Headed browser</label>
+                  <label class="check-inline"><input id="run-allow-foreign-port" type="checkbox" /> Allow foreign port</label>
+                </div>
+              </details>
+            </div>
+
+            <!-- 4. Security & Tests -->
+            <div class="panel-card">
+              <div class="card-head">
+                <h2>Quality &amp; Security</h2>
+              </div>
+              <input id="run-auto-log-task" type="text" placeholder="Optional task ref for auto-logging (e.g. PROJ-123)" />
+              <div class="btn-row mt-sm">
+                <button type="button" id="btn-run-tests" class="btn btn-secondary btn-sm">Run Tests</button>
+                <button type="button" id="btn-run-sec" class="btn btn-secondary btn-sm">Security Scan</button>
+                <button type="button" id="btn-run-sec-staged" class="btn btn-secondary btn-sm">Scan --staged</button>
+              </div>
+            </div>
+
+            <!-- Recent Jobs -->
+            <div class="panel-card">
+              <div class="card-head">
+                <h2>Recent Runs</h2>
+                <span id="jobs-count-badge" class="tag tag-neutral">0</span>
+              </div>
+              <ul id="jobs-list" class="jobs-list"></ul>
             </div>
           </div>
 
-          <div id="evidence-empty" class="empty-state">
-            Chưa có bản ghi Evidence nào. Qua tab <strong>Live Runner</strong> bấm <strong>Run Full-Stack Demo</strong> hoặc <strong>Run Profile Verify</strong>.
+          <!-- LIVE TERMINAL PANEL -->
+          <div class="terminal-panel">
+            <div class="terminal-head">
+              <div>
+                <h2 id="active-job-title">Output Stream</h2>
+                <p id="active-job-meta" class="view-sub">Run any action on the left to stream live logs and phase milestones.</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-open-job-evidence" class="btn btn-primary btn-sm" hidden>Open Visual Board</button>
+                <button type="button" id="btn-copy-logs" class="btn btn-ghost btn-sm">Copy</button>
+                <button type="button" id="btn-stop-job" class="btn btn-danger btn-sm" disabled>Stop</button>
+              </div>
+            </div>
+
+            <ol id="milestone-stepper" class="stepper" aria-label="Execution milestones">
+              <li class="step-pill">Idle</li>
+            </ol>
+
+            <div id="terminal-output" class="terminal-body" tabindex="0" aria-live="off">
+              <div class="log-line log-muted">Ready. Select an action to begin.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 2: APPS & ENVIRONMENTS -->
+      <section id="panel-env" class="view-panel" role="tabpanel" aria-labelledby="tab-env" hidden>
+        <header class="view-header">
+          <div>
+            <h1>Apps &amp; Environments</h1>
+            <p class="view-sub">Configure multi-app frontends (Advertiser, Publisher, Admin), shared Backend, and port safety. Stored outside Git at <code id="config-path-label">~/.pr-delivery-config.json</code> (mode <code>0600</code>).</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-new-profile" class="btn btn-secondary btn-sm">+ New Workspace</button>
+            <button type="button" id="btn-delete-profile" class="btn btn-danger btn-sm">Delete</button>
+            <button type="button" id="btn-save-config" class="btn btn-primary btn-sm">Save Changes</button>
+          </div>
+        </header>
+
+        <form id="env-form" class="env-layout" novalidate>
+          <!-- Card A: Multi-App Frontend Registry -->
+          <div class="panel-card">
+            <div class="card-head">
+              <div>
+                <h2>Frontend Apps (Multi-App Registry)</h2>
+                <p class="view-sub">Declare every frontend portal in this system once. Tickets automatically route to the affected app(s) with dedicated ports &amp; auth sessions.</p>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-xs" data-add-preset="advertiser">+ Advertiser</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-add-preset="publisher">+ Publisher</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-add-preset="admin">+ Admin</button>
+                <button type="button" id="btn-add-custom-app" class="btn btn-ghost btn-xs">+ Custom App</button>
+              </div>
+            </div>
+
+            <div id="apps-registry-list" class="apps-list mt-sm"></div>
+
+            <!-- Single-FE quick fields shown when apps[] is empty -->
+            <div id="single-fe-fallback" class="form-grid mt-sm">
+              <label>
+                <span>Primary Frontend URL</span>
+                <input id="f-feUrl" type="url" placeholder="http://localhost:5173" />
+              </label>
+              <label>
+                <span>Frontend Working Directory</span>
+                <input id="f-feCwd" type="text" placeholder="/path/to/frontend" />
+              </label>
+              <label>
+                <span>Frontend Start Command</span>
+                <input id="f-feCmd" type="text" placeholder="yarn dev --port $PORT --strictPort" />
+              </label>
+              <label>
+                <span>Frontend Auth State (*.auth.json)</span>
+                <input id="f-storageState" type="text" placeholder="~/.pr-delivery-app.auth.json" />
+              </label>
+              <label>
+                <span>Frontend Health URL (override)</span>
+                <input id="f-feHealthUrl" type="url" placeholder="http://localhost:5173" />
+              </label>
+              <label>
+                <span>FE Test Command (blank = auto-detect)</span>
+                <input id="f-feTestCmd" type="text" placeholder="yarn test" />
+              </label>
+            </div>
           </div>
 
-          <div id="evidence-content" hidden>
-            <div id="env-proof-banner" class="proof-banner"></div>
+          <!-- Card B: Workspace Core & Backend -->
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>Workspace, Backend &amp; Port Policy</h2>
+            </div>
+            <div class="form-grid mt-sm">
+              <label>
+                <span>Workspace Name</span>
+                <input id="f-name" type="text" placeholder="e.g. AdPlatform Local" required />
+              </label>
+              <label>
+                <span>Environment Topology</span>
+                <select id="f-envMode">
+                  <option value="fe-local-be-dev">fe-local-be-dev — Local FE(s) → Deployed Dev BE</option>
+                  <option value="fullstack-local">fullstack-local — Local FE(s) + Local BE</option>
+                  <option value="deployed">deployed — Live deployed domain(s)</option>
+                </select>
+              </label>
+              <label>
+                <span>Port Conflict Policy</span>
+                <select id="f-portPolicy">
+                  <option value="strict">strict — Block if another branch/process holds the port</option>
+                  <option value="ephemeral">ephemeral — Auto-assign isolated free ports for parallel runs</option>
+                  <option value="replace">replace — Stop foreign port owner before spawning</option>
+                </select>
+              </label>
+              <label>
+                <span>Default GitHub Repo (owner/repo)</span>
+                <input id="f-repo" type="text" placeholder="org/platform-repo" />
+              </label>
+              <label>
+                <span>Backend API URL</span>
+                <input id="f-beUrl" type="url" placeholder="https://dev-api.example.com or http://localhost:8080" />
+              </label>
+              <label>
+                <span>Backend Health URL (override)</span>
+                <input id="f-beHealthUrl" type="url" placeholder="http://localhost:8080/health" />
+              </label>
+              <label>
+                <span>Backend Working Directory</span>
+                <input id="f-beCwd" type="text" placeholder="/path/to/backend" />
+              </label>
+              <label>
+                <span>Backend Start Command</span>
+                <input id="f-beCmd" type="text" placeholder="./gradlew bootRun" />
+              </label>
+              <label>
+                <span>BE Test Command (blank = auto-detect)</span>
+                <input id="f-beTestCmd" type="text" placeholder="./gradlew test or pytest" />
+              </label>
+              <label>
+                <span>Fallback Test Command</span>
+                <input id="f-testCmd" type="text" placeholder="Optional global fallback" />
+              </label>
+              <label>
+                <span>Verify Script Path (.mjs)</span>
+                <input id="f-verifyScript" type="text" placeholder="/tmp/verify-task.mjs" />
+              </label>
+              <label>
+                <span>Ignored 3rd-Party Origins (CSV)</span>
+                <input id="f-ignoreOrigins" type="text" placeholder="auth0.com, api.stripe.com" />
+              </label>
+            </div>
+          </div>
 
-            <div class="advanced-box mb-md" style="margin-bottom: 1rem;">
-              <div class="row-inputs">
+          <!-- Card C: Integrations & Storage -->
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>Integrations, Credentials &amp; Storage</h2>
+            </div>
+            <div class="form-grid mt-sm">
+              <label>
+                <span>Backlog Space Host</span>
+                <input id="f-backlogSpaceHost" type="text" placeholder="your-team.backlog.com" />
+              </label>
+              <label>
+                <span>Backlog API Key (0600, redacted)</span>
+                <div class="input-row">
+                  <input id="f-backlogApiKey" type="password" autocomplete="off" placeholder="Paste API key (blank to keep)" />
+                  <button type="button" id="btn-clear-backlog-key" class="btn btn-ghost btn-xs">Clear</button>
+                </div>
+              </label>
+              <label>
+                <span>GitHub Auth State (*.auth.json)</span>
+                <input id="f-githubAuthState" type="text" placeholder="~/.pr-delivery-github.auth.json" />
+              </label>
+              <label>
+                <span>Slack Alert Webhook (0600, redacted)</span>
+                <div class="input-row">
+                  <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/…" />
+                  <button type="button" id="btn-clear-webhook" class="btn btn-ghost btn-xs">Clear</button>
+                </div>
+              </label>
+              <label>
+                <span>Evidence Output Directory</span>
+                <input id="f-evidenceRoot" type="text" />
+              </label>
+              <label>
+                <span>Usage Log File Path</span>
+                <input id="f-usageLogFile" type="text" />
+              </label>
+            </div>
+          </div>
+        </form>
+
+        <!-- Non-blocking Unsaved Changes Bar -->
+        <div id="unsaved-bar" class="unsaved-bar" hidden>
+          <span>You have unsaved workspace changes.</span>
+          <div class="btn-row">
+            <button type="button" id="btn-discard-env" class="btn btn-ghost btn-sm">Discard</button>
+            <button type="button" id="btn-save-env-float" class="btn btn-primary btn-sm">Save Changes</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANEL 3: VISUAL EVIDENCE BOARD -->
+      <section id="panel-evidence" class="view-panel" role="tabpanel" aria-labelledby="tab-evidence" hidden>
+        <header class="view-header">
+          <div>
+            <h1 id="evidence-run-title">Visual Evidence</h1>
+            <p class="view-sub">Recorded cursor &amp; subtitle walkthroughs, DOM-boxed AC proofs, Before/After diffs, and live API origin logs.</p>
+          </div>
+          <div class="btn-row">
+            <select id="evidence-run-select" aria-label="Select evidence run"></select>
+            <select id="evidence-compare-select" aria-label="Compare with another run"></select>
+            <button type="button" id="btn-refresh-evidence" class="btn btn-ghost btn-sm">Refresh</button>
+            <button type="button" id="btn-open-evidence-folder" class="btn btn-secondary btn-sm">Open Folder</button>
+            <button type="button" id="btn-copy-table" class="btn btn-primary btn-sm">Copy Markdown</button>
+            <button type="button" id="btn-delete-evidence" class="btn btn-danger btn-sm">Delete</button>
+          </div>
+        </header>
+
+        <div id="evidence-empty" class="empty-state">
+          No recorded evidence yet. Open <strong>Workspace</strong> and run <strong>Full-Stack Demo</strong> or <strong>Run Visual Verify</strong>.
+        </div>
+
+        <div id="evidence-content" hidden>
+          <div id="env-proof-banner" class="proof-strip"></div>
+
+          <details class="disclosure panel-card mb-md">
+            <summary>Publish Evidence to Backlog Ticket &amp; GitHub PR</summary>
+            <div class="disclosure-body">
+              <div class="input-row">
                 <input id="upload-ticket" type="text" placeholder="Backlog Ticket URL or KEY-123" />
                 <input id="upload-pr" type="text" placeholder="GitHub PR URL or owner/repo#123" />
-                <button type="button" id="btn-upload-fill-runner" class="btn btn-secondary btn-sm">Fill from Runner</button>
-                <label class="check-inline"><input id="upload-pr-body" type="checkbox" /> Update PR Body</label>
-                <label class="check-inline"><input id="upload-cleanup" type="checkbox" /> Clean Local After Upload</label>
-                <button type="button" id="btn-upload-evidence" class="btn btn-primary">Upload Backlog / PR</button>
+                <input id="upload-max-mb" type="number" min="1" max="100" placeholder="Max MB" class="w-num" />
+                <button type="button" id="btn-upload-fill-runner" class="btn btn-ghost btn-sm">Fill from Runner</button>
+                <button type="button" id="btn-upload-evidence" class="btn btn-primary btn-sm">Publish Evidence</button>
+              </div>
+              <div class="check-row mt-xs">
+                <label class="check-inline"><input id="upload-pr-body" type="checkbox" /> Update PR description</label>
+                <label class="check-inline"><input id="upload-headed" type="checkbox" /> Headed browser</label>
+                <label class="check-inline"><input id="upload-cleanup" type="checkbox" /> Clean local files after full upload</label>
+              </div>
+            </div>
+          </details>
+
+          <div id="evidence-compare-panel" class="compare-panel" hidden></div>
+
+          <div class="evidence-board">
+            <div class="board-left">
+              <div class="panel-card">
+                <div class="card-head">
+                  <h2>Recorded Walkthrough</h2>
+                  <span id="video-duration-pill" class="tag tag-neutral tabular">0.0s</span>
+                </div>
+                <video id="evidence-video" controls preload="auto" playsinline></video>
+              </div>
+
+              <div class="panel-card mt-md">
+                <div class="card-head">
+                  <h2>Step Timeline</h2>
+                  <span class="field-caption">Click to seek</span>
+                </div>
+                <ul id="cue-timeline" class="cue-timeline"></ul>
               </div>
             </div>
 
-            <div class="evidence-board">
-              <div class="board-left">
-                <div class="video-panel">
-                  <div class="panel-bar">
-                    <h3>Recorded E2E Demo Video (Cursor + Subtitles)</h3>
-                    <span id="video-duration-pill" class="pill pill-muted">0.0s</span>
-                  </div>
-                  <video id="evidence-video" controls preload="auto" playsinline></video>
-                </div>
-
-                <div class="timeline-panel mt-md">
-                  <h3>Step-by-Step Subtitle Timeline (Click to Seek)</h3>
-                  <ul id="cue-timeline" class="cue-timeline"></ul>
-                </div>
-              </div>
-
-              <div class="board-right">
-                <div class="panel-bar">
-                  <h3>AC Verification Cards (Click Jump or Zoom)</h3>
-                  <span id="ac-pass-pill" class="pill pill-ok">0 / 0 PASS</span>
+            <div class="board-right">
+              <div class="panel-card">
+                <div class="card-head">
+                  <h2>Acceptance Criteria Proofs</h2>
+                  <span id="ac-pass-pill" class="tag tag-ok tabular">0 / 0 PASS</span>
                 </div>
                 <div id="ac-cards-list" class="ac-cards-list"></div>
               </div>
             </div>
+          </div>
 
-            <details class="advanced-box mt-lg" open>
-              <summary id="network-table-caption">Verified Live API Calls (network-proof.json)</summary>
-              <div tabindex="0" role="region" aria-labelledby="network-table-caption" class="table-wrapper mt-sm">
+          <details class="disclosure panel-card mt-md" open>
+            <summary id="network-table-caption">Live API Origin Proof (network-proof.json)</summary>
+            <div class="disclosure-body">
+              <div tabindex="0" role="region" aria-labelledby="network-table-caption" class="table-wrapper">
                 <table class="data-table">
                   <thead>
                     <tr>
                       <th>Method</th>
-                      <th>Backend Origin</th>
+                      <th>Origin</th>
                       <th>Path (Sanitized)</th>
                       <th>Status</th>
                     </tr>
@@ -346,58 +506,112 @@
                   <tbody id="network-tbody"></tbody>
                 </table>
               </div>
-            </details>
+            </div>
+          </details>
 
-            <details class="advanced-box mt-md">
-              <summary>Generated PR Description Markdown (evidence-table.md)</summary>
-              <pre id="evidence-md-preview" class="code-box mt-sm"></pre>
-            </details>
-          </div>
+          <details class="disclosure panel-card mt-md">
+            <summary>Generated PR Markdown (evidence-table.md)</summary>
+            <div class="disclosure-body">
+              <pre id="evidence-md-preview" class="code-box"></pre>
+            </div>
+          </details>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- PANEL 4: USAGE LOGS & METRICS -->
-    <section id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-      <div class="panel-inner">
+      <!-- PANEL 4: DELIVERY METRICS -->
+      <section id="panel-logs" class="view-panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
+        <header class="view-header">
+          <div>
+            <h1>Delivery Metrics</h1>
+            <p class="view-sub">Source: <code id="usage-log-path">—</code></p>
+          </div>
+          <div class="btn-row">
+            <input id="log-filter" type="search" placeholder="Filter runs…" aria-label="Filter usage logs" />
+            <button type="button" id="btn-copy-log-summary" class="btn btn-secondary btn-sm">Copy KPI Summary</button>
+            <button type="button" id="btn-refresh-logs" class="btn btn-ghost btn-sm">Refresh</button>
+          </div>
+        </header>
+
         <div class="kpi-grid">
           <div class="kpi-card">
-            <span class="kpi-label">Total Runs</span>
-            <strong id="kpi-runs" class="kpi-val">0</strong>
+            <span class="field-caption">Total Runs</span>
+            <strong id="kpi-runs" class="kpi-val tabular">0</strong>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Pass Rate</span>
-            <strong id="kpi-pass" class="kpi-val">0%</strong>
+            <span class="field-caption">Pass Rate</span>
+            <strong id="kpi-pass" class="kpi-val tabular">0%</strong>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Time Saved</span>
-            <strong id="kpi-saved" class="kpi-val">0 min</strong>
+            <span class="field-caption">Time Saved</span>
+            <strong id="kpi-saved" class="kpi-val tabular">0 min</strong>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">Avg Automation</span>
-            <strong id="kpi-auto" class="kpi-val">0%</strong>
+            <span class="field-caption">Avg Automation</span>
+            <strong id="kpi-auto" class="kpi-val tabular">0%</strong>
           </div>
         </div>
 
-        <div class="card mt-lg">
-          <div class="section-head">
-            <div>
-              <h2 id="usage-table-caption">Usage Log History</h2>
-              <p class="muted">Source: <code id="usage-log-path">—</code></p>
+        <details class="disclosure panel-card mt-md">
+          <summary>+ Record Delivery Run</summary>
+          <form id="log-form" class="disclosure-body form-grid">
+            <label>
+              <span>Task / PR Ref *</span>
+              <input id="l-task" type="text" placeholder="PROJ-123 or org/repo#42" required />
+            </label>
+            <label>
+              <span>Layer</span>
+              <select id="l-type">
+                <option value="FULLSTACK">FULLSTACK</option>
+                <option value="FE">FE</option>
+                <option value="BE">BE</option>
+                <option value="DOCS">DOCS</option>
+                <option value="INFRA">INFRA</option>
+              </select>
+            </label>
+            <label>
+              <span>Workflow Mode</span>
+              <input id="l-mode" type="text" value="full" placeholder="full | task | bug | pr" />
+            </label>
+            <label>
+              <span>Status</span>
+              <select id="l-status">
+                <option value="PASS">PASS</option>
+                <option value="FAIL">FAIL</option>
+              </select>
+            </label>
+            <label>
+              <span>Baseline (min)</span>
+              <input id="l-baseline" type="number" min="0" step="0.5" value="30" />
+            </label>
+            <label>
+              <span>Actual (min)</span>
+              <input id="l-duration" type="number" min="0" step="0.5" value="10" />
+            </label>
+            <label>
+              <span>Auto Steps (0–10)</span>
+              <input id="l-steps" type="number" min="0" max="10" value="9" />
+            </label>
+            <label>
+              <span>Notes</span>
+              <input id="l-note" type="text" placeholder="Summary of ACs, fixes, evidence…" />
+            </label>
+            <div class="span-2">
+              <button type="submit" id="btn-submit-log" class="btn btn-primary btn-sm">Append Entry</button>
             </div>
-            <div class="row-actions">
-              <input id="log-filter" type="search" placeholder="Filter by PR, status, note..." aria-label="Filter usage logs" />
-              <button type="button" id="btn-refresh-logs" class="btn btn-secondary">Refresh</button>
-            </div>
-          </div>
+          </form>
+        </details>
 
-          <div tabindex="0" role="region" aria-labelledby="usage-table-caption" class="table-wrapper">
+        <div class="panel-card mt-md">
+          <div class="card-head">
+            <h2 id="usage-table-caption">Run History</h2>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="usage-table-caption" class="table-wrapper mt-xs">
             <table class="data-table">
               <thead>
                 <tr>
                   <th>Timestamp</th>
                   <th>Task / PR</th>
-                  <th>Type</th>
+                  <th>Layer</th>
                   <th>Mode</th>
                   <th>Baseline</th>
                   <th>Actual</th>
@@ -410,18 +624,18 @@
             </table>
           </div>
         </div>
-      </div>
-    </section>
-  </main>
+      </section>
+    </div>
+  </div>
 
   <dialog id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
     <div class="lightbox-head">
       <div>
-        <h1 id="lightbox-title">Screenshot Preview</h1>
-        <p id="lightbox-caption" class="muted" style="margin:0"></p>
+        <h2 id="lightbox-title">Screenshot Preview</h2>
+        <p id="lightbox-caption" class="view-sub" style="margin:0"></p>
       </div>
       <form method="dialog">
-        <button type="submit" value="close" class="btn btn-secondary" autofocus>Close (Esc)</button>
+        <button type="submit" value="close" class="btn btn-secondary btn-sm" autofocus>Close</button>
       </form>
     </div>
     <img id="lightbox-img" alt="Annotated AC screenshot preview" />

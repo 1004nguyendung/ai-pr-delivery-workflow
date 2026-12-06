@@ -70,36 +70,70 @@ flowchart LR
 
 ---
 
-## 4. Cài đặt (1 lần ở folder tổng) & Bắt đầu dùng ngay
+## 4. Cài đặt (1 lần duy nhất) & Hướng dẫn Step-by-Step cho Dev Member mới
 
-**Yêu cầu:** Node.js `>= 20`, Yarn `1.x` (hoặc Corepack), `git`, `gh` CLI (đã `gh auth login`).
+**Yêu cầu:** Node.js `>= 20`, Yarn `1.x` (hoặc Corepack), `git`, `gh` CLI (đã `gh auth login`). *(Khuyên cài thêm system `ffmpeg` — ví dụ `brew install ffmpeg` / `apt install ffmpeg` — để xuất video `.mp4` tương thích upload trực tiếp lên GitHub PR; nếu không có sẽ fallback `.webm` chỉ phù hợp xem local/Backlog.)*
 
+### Bước A — Cài đặt 1 lần ở máy cá nhân (macOS / Linux / Windows)
 ```bash
-# Bước 1: Clone 1 lần vào folder tổng chứa các project (ví dụ ~/workspace/)
+# 1. Clone 1 lần vào thư mục tổng chứa các project (ví dụ ~/workspace/)
 git clone https://github.com/1004nguyendung/ai-pr-delivery-workflow.git
 cd ai-pr-delivery-workflow
 yarn install && yarn setup:video
 
-# Bước 2: Link AI Skill, Global Trigger Rule & CLI `pr-delivery` vào ~/.local/bin (tự backup an toàn)
+# 2. Link AI Skill, Global Trigger Rule & lệnh global `pr-delivery` (tự backup an toàn)
+# macOS / Linux:
 ./install.sh && ./install.sh --check
+# Windows PowerShell:
+# .\install.ps1; .\install.ps1 -Check
 
-# Bước 3: Kiểm tra typecheck + 31 tests + security scan
+# (Nếu `pr-delivery` chưa có trong PATH, thêm ~/.local/bin vào PATH trong ~/.zshrc hoặc ~/.bashrc)
+export PATH="$HOME/.local/bin:$PATH"
+
+# 3. Tự kiểm tra môi trường: typecheck + 36 tests + OpenSpec + security scan
 yarn typecheck && yarn test && yarn security
 ```
 
-### Sau khi chạy `./install.sh` xong thì làm gì tiếp?
-1. **Bật Local Console để cấu hình 1 lần:**
-   ```bash
-   yarn console   # Mở http://127.0.0.1:4310 -> tab Realtime Env điền FE URL, BE URL & Backlog API Key -> bấm Save & Ping FE/BE
-   ```
-2. *(Nếu app cần login khi quay Visual Verify)* Lưu session 1 lần:
-   ```bash
-   node bin/pr-delivery.mjs auth-save --url http://localhost:5173/auth/login --out /tmp/app.auth.json
-   ```
-3. **Vào việc thật trên bất kỳ repo project nào** (`frontend-repo`, `backend-repo`, ...): mở chat AI mới và gõ thẳng **`bug <Backlog_URL>`**, **`task <Backlog_URL>`**, **`pr <GitHub_PR_URL>`** hoặc **`qa <Backlog_URL>`**.
+### Bước B — Cấu hình 1 lần trên Local Control Console
+```bash
+yarn console   # Mở http://127.0.0.1:4310
+```
+1. Qua tab **Apps & Env**:
+   - **Dự án 1 Frontend:** điền Primary Frontend URL + Working Directory + Backend URL.
+   - **Hệ thống nhiều App (vd `advertiser`, `publisher`, `admin` dùng chung BE):** bấm các nút preset **`+ Advertiser`**, **`+ Publisher`**, **`+ Admin`** (hoặc `+ Custom App`) và điền URL/Port, Working Directory, Start Command (`$PORT`), Test Command cho từng app — mỗi app có `storageState` (role đăng nhập) riêng biệt!
+   - Chọn **Port Conflict Policy:**
+     - `strict` *(mặc định)*: kiểm tra chính chủ PID/thư mục của port — **chặn cứng** nếu branch/sub-agent khác đang chiếm port (không bao giờ verify nhầm code branch khác).
+     - `ephemeral`: tự cấp port trống riêng cho từng sub-agent chạy song song (0% đụng port giữa các worktree).
+     - `replace`: chủ động dừng process cũ chiếm port trước khi spawn mới.
+   - Điền **Backlog Space Host** & **Backlog API Key** (lưu mode `0600`, che mask), bấm **Save Changes** → bấm **Ping** ở thanh bên trái để kiểm tra từng app + Backend đang **UP**.
+2. *(Nếu app hoặc GitHub PR cần đăng nhập)* Bấm **Save Auth** ngay trên từng card app (`advertiser` / `publisher` / `admin`) và **Save GitHub Auth** trên tab **Workspace** để lưu session đăng nhập riêng cho từng portal.
 
-> **OpenSpec là dependency bắt buộc (auto-bootstrap kín cho từng repo):**
-> Khi chạy `task` hoặc `epic` lần đầu trên một repo chưa có `openspec/`, workflow tự chạy `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + tự thêm `openspec/` vào `.git/info/exclude`) — đảm bảo giữ chuẩn OpenSpec mà **không sửa `.gitignore` và không ảnh hưởng team**.
+### Bước C — Quy trình từng bước khi Dev Member làm 1 Task hoặc 1 Bug thật
+Mở repo project của bạn (`frontend-repo` hoặc `backend-repo`), mở chat AI (Antigravity CLI / Claude Code) và đi đúng 6 bước:
+
+1. **Khởi động bằng 1 từ + link (Phase 0 — Strict Read-Only):**
+   - Làm Task: gõ **`task https://<space>.backlog.com/view/PROJ-123`** (hoặc `task PROJ-123`).
+   - Fix Bug: gõ **`bug https://<space>.backlog.com/view/PROJ-456`** (hoặc chỉ muốn soi Q&A trước: **`qa PROJ-123`**).
+   - AI tự gọi `pr-delivery ticket` đọc ticket + comment + attachments, đối chiếu codebase thật (`file:line`), **tuyệt đối chưa sửa code**. Nếu yêu cầu mơ hồ hoặc mâu thuẫn code → AI dừng xuất **Bảng Q&A (Option A/B + Default)** để bạn gửi PM/QA hoặc chốt `"chốt theo đề xuất"`.
+2. **Duyệt kế hoạch tại 🛑 Checkpoint 1 (Step 1):**
+   - **Với `task`:** AI tự bootstrap `openspec/` kín ở local (`pr-delivery openspec init-local`, ẩn trong `.git/info/exclude`, không đụng `.gitignore`), tạo `proposal.md` + `specs/**/spec.md` + `tasks.md` và pass `openspec validate --strict`.
+   - **Với `bug`:** AI chỉ rõ root cause (`file:line`), danh sách file cần sửa, kế hoạch viết test tái hiện lỗi (FAIL trước → PASS sau) và môi trường chạy thật (`--env-mode`).
+   - Bạn kiểm tra scope và phản hồi **Approve** để AI bắt đầu code.
+3. **Code trong phạm vi đã duyệt (Step 2):**
+   - AI tạo branch riêng (không commit thẳng `main`/`develop`), implement theo `tasks.md` (hoặc viết test repro FAIL → fix → PASS cho `bug`).
+4. **Tự kiểm tra 4 Rules + Quay Visual Evidence thật (Step 3):**
+   - Chạy `typecheck` / `lint` / `test` (hoặc bấm **Run Tests** trên Console — tự detect test runner theo FE/BE repo).
+   - AI tự rà diff theo **4 Adversarial Review Rules** (100x faster, Delete half, Bug → Property Test, Implicit Invariants).
+   - **Với FE/Fullstack:** AI scaffold từ OpenSpec (`pr-delivery openspec scaffold`) → bind locator thật → chạy `pr-delivery verify` quay video + chụp ảnh đóng khung `[AC-x] ✓` + `network-proof.json`. *(Với Bug Fix, có thể quay 1 lượt **Before** với `--allow-failed-ac` và 1 lượt **After**, rồi dùng dropdown **Compare (Before/After)** trên tab Visual Evidence Board để đối chiếu trực tiếp.)*
+   - Chạy `pr-delivery security --staged .` chặn rò rỉ secret / `.env` / `*.auth.json`.
+5. **Duyệt bằng chứng tại 🛑 Checkpoint 2:**
+   - Mở Local Console (`http://127.0.0.1:4310`) → tab **Visual Evidence Board** xem lại video, timeline, ảnh `[AC-x]`, bảng API thật (`network-proof.json`) và commit message. Gõ **`Ship`** khi đạt yêu cầu.
+6. **Ship PR, Upload Evidence, Reply & Archive (Step 4–5):**
+   - AI commit (Conventional Commits), push branch, tạo/cập nhật PR.
+   - Chạy `pr-delivery upload <evidence-dir> --ticket PROJ-123 --pr <PR_URL> --update-pr-body --cleanup` (hoặc bấm **Upload Backlog / PR** trên Console): tự đính kèm ảnh/video lên Backlog + chèn bảng AC kèm media inline vào PR, và chỉ xóa thư mục local khi 100% media đã được backup an toàn.
+   - Reply/resolve review threads (`pr-delivery reply` hoặc form Reply trong Console), archive OpenSpec (`pr-delivery openspec archive <change-id>`), và ghi Usage Log (`pr-delivery log` hoặc tab **Usage Logs & Metrics**).
+
+> **OpenSpec local-only (0% ảnh hưởng team):** Nếu repo chưa có `openspec/`, `openspec init-local` tự ẩn qua `.git/info/exclude`; nếu team **đã track sẵn `openspec/` trong Git**, lệnh sẽ tự nhận diện và **không** thêm vào `.git/info/exclude`.
 
 ---
 
@@ -109,14 +143,14 @@ yarn typecheck && yarn test && yarn security
 | :--- | :--- |
 | Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
 | Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
-| Chạy toàn bộ 31 bộ test tự động | `yarn test` |
+| Chạy toàn bộ 36 bộ test tự động | `yarn test` |
 | Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
 | Fetch / tải attachments / comment Backlog ticket | `pr-delivery ticket <BACKLOG_URL \| ISSUE_KEY> [--attachments-dir <dir>] [--comment "<text>"]` |
 | Audit GitHub PR (GraphQL `reviewThreads` + CI gates) | `pr-delivery intake <PR_URL> --strict` |
 | Reply (& tùy chọn resolve) review thread trên GitHub PR | `pr-delivery reply --thread-id <PRRT_...> --body "<reply>" [--resolve]` |
 | OpenSpec (`init-local` / `list` / `validate` / `scaffold` / `archive`) | `pr-delivery openspec <init-local\|list\|validate\|scaffold\|archive> [changeId]` |
-| Quay Visual Verify (video + ảnh `[AC-x]` + `network-proof.json`) | `pr-delivery verify /tmp/verify.mjs --env-mode <mode> --require-api-calls [--ignore-origin ...] [--allow-failed-ac]` |
-| Upload tự động Evidence lên Backlog + GitHub PR (& tự dọn local) | `pr-delivery upload <evidence-dir> --ticket <KEY> --pr <PR_URL> [--github-auth ~/.pr-delivery-github.auth.json] [--update-pr-body] [--cleanup]` |
+| Quay Visual Verify (multi-app + port guard + video/AC + `network-proof.json`) | `pr-delivery verify /tmp/verify.mjs --env-mode <mode> [--apps advertiser,admin] [--port-policy strict\|ephemeral] --require-api-calls` |
+| Upload tự động Evidence lên Backlog + GitHub PR (& tự dọn local an toàn) | `pr-delivery upload <evidence-dir> --ticket <KEY> --pr <PR_URL> [--github-auth ~/.pr-delivery-github.auth.json] [--max-file-mb <n>] [--update-pr-body] [--cleanup]` |
 | Security scan chặn secret / `.env` trước khi commit | `pr-delivery security --staged [--json] .` |
 | Xem tổng hợp KPI từ Usage Log | `pr-delivery log --summary` |
 
@@ -140,7 +174,8 @@ ai-pr-delivery-workflow/
 ├── prompts/                    # 5 prompt templates theo từng bước
 ├── docs/                       # Mermaid diagram, Automation Catalog (9/10) & screenshots
 ├── examples/                   # OpenSpec sample & isolated full-stack demo sandbox
-├── tests/all.test.ts           # 31 typed unit & property-based tests (GitHub Actions CI)
+├── tests/all.test.ts           # 36 typed unit & property-based tests (GitHub Actions CI)
+├── install.sh / install.ps1    # Safe installers for macOS/Linux & Windows PowerShell
 └── tsconfig.json / yarn.lock   # Strict TypeScript config & deterministic Yarn lockfile
 ```
 

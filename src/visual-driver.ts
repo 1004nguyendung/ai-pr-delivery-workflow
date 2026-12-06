@@ -367,6 +367,64 @@ export class VisualVerifyDriver {
     this.cues.push({ startMs: now, endMs: null, text: badge ? `[${badge}] ${text}` : text });
   }
 
+  async switchApp(
+    appId: string,
+    {
+      routePath = "",
+      waitUntil = "domcontentloaded",
+    }: { routePath?: string; waitUntil?: "domcontentloaded" | "networkidle" | "load" } = {}
+  ): Promise<string> {
+    const cleanId = String(appId || "").trim().toLowerCase();
+    const app = this.envMeta?.apps?.[cleanId];
+    if (!app) {
+      const available = Object.keys(this.envMeta?.apps || {}).join(", ") || "(none)";
+      throw new Error(
+        `[BLOCKED] App '${appId}' is not active in this verify run (available: ${available}). Pass --apps ${cleanId} or configure it in Apps & Environments.`
+      );
+    }
+    const targetUrl = routePath ? new URL(routePath, app.url).toString() : app.url;
+
+    if (app.storageState && fs.existsSync(app.storageState)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(app.storageState, "utf-8")) as {
+          cookies?: Parameters<BrowserContext["addCookies"]>[0];
+          origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
+        };
+        const ctx = this.page.context();
+        await ctx.clearCookies();
+        if (Array.isArray(raw.cookies) && raw.cookies.length > 0) {
+          await ctx.addCookies(raw.cookies);
+        }
+        const originEntry = (raw.origins || []).find((o) => o.origin === app.origin);
+        if (originEntry?.localStorage?.length) {
+          const items = originEntry.localStorage;
+          await this.page.addInitScript(
+            ({ expectedOrigin, entries }) => {
+              if (window.location.origin === expectedOrigin) {
+                for (const item of entries) {
+                  try {
+                    window.localStorage.setItem(item.name, item.value);
+                  } catch {
+                    // ignore storage quota errors
+                  }
+                }
+              }
+            },
+            { expectedOrigin: app.origin, entries: items }
+          );
+        }
+      } catch (err) {
+        console.error(
+          `[WARN] Failed to apply storageState for app '${cleanId}': ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+
+    await this.page.goto(targetUrl, { waitUntil });
+    await this.step(`APP:${cleanId.toUpperCase()}`, `Switched portal -> ${cleanId} (${targetUrl})`, 350);
+    return targetUrl;
+  }
+
   async step(acId: string, text: string, pauseMs = 500): Promise<void> {
     this.stepIndex += 1;
     const badge = acId ? `${acId} · Step ${this.stepIndex}` : `Step ${this.stepIndex}`;
@@ -549,6 +607,7 @@ export class VisualVerifyDriver {
           envMode: this.envMeta.envMode,
           expectedApiOrigin: this.envMeta.expectedApiOrigin,
           feOrigin,
+          feOrigins: this.envMeta.feOrigins || (feOrigin ? [feOrigin] : []),
           requireApiCalls,
           ignoreOrigins,
         })

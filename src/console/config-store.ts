@@ -5,14 +5,27 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { VALID_ENV_MODES, type EnvMode } from "../env-orchestrator.js";
+import { VALID_ENV_MODES, VALID_PORT_POLICIES, type EnvMode, type PortPolicy } from "../env-orchestrator.js";
 import { defaultUsageLogPath } from "../usage-log.js";
+
+export interface FrontendAppConfig {
+  id: string;
+  name: string;
+  url: string;
+  healthUrl: string;
+  cmd: string;
+  cwd: string;
+  storageState: string;
+  testCmd: string;
+  repo: string;
+}
 
 export interface ProjectProfile {
   id: string;
   name: string;
   repo: string;
   envMode: EnvMode;
+  portPolicy?: PortPolicy;
   feUrl: string;
   beUrl: string;
   feHealthUrl: string;
@@ -25,6 +38,9 @@ export interface ProjectProfile {
   storageState: string;
   ignoreOrigins: string;
   testCmd: string;
+  feTestCmd?: string;
+  beTestCmd?: string;
+  apps?: FrontendAppConfig[];
 }
 
 export interface IntegrationsConfig {
@@ -81,9 +97,10 @@ export function createDefaultConfig(): DeliveryConfig {
     profiles: [
       {
         id: "default",
-        name: "Default Project",
+        name: "Default Workspace",
         repo: "",
         envMode: "fe-local-be-dev",
+        portPolicy: "strict",
         feUrl: "",
         beUrl: "",
         feHealthUrl: "",
@@ -96,8 +113,30 @@ export function createDefaultConfig(): DeliveryConfig {
         storageState: "",
         ignoreOrigins: "",
         testCmd: "",
+        feTestCmd: "",
+        beTestCmd: "",
+        apps: [],
       },
     ],
+  };
+}
+
+export function sanitizeFrontendApp(raw: Partial<FrontendAppConfig> | undefined, idx = 0): FrontendAppConfig {
+  const id = String(raw?.id || `app-${idx + 1}`)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .slice(0, 32);
+  return {
+    id: id || `app-${idx + 1}`,
+    name: String(raw?.name || id || `App ${idx + 1}`).trim().slice(0, 60),
+    url: String(raw?.url || "").trim(),
+    healthUrl: String(raw?.healthUrl || "").trim(),
+    cmd: String(raw?.cmd || "").trim(),
+    cwd: expandHomePath(raw?.cwd),
+    storageState: expandHomePath(raw?.storageState),
+    testCmd: String(raw?.testCmd || "").trim(),
+    repo: String(raw?.repo || "").trim(),
   };
 }
 
@@ -109,11 +148,27 @@ export function sanitizeProfile(raw: Partial<ProjectProfile> | undefined, idx = 
   const envMode: EnvMode = VALID_ENV_MODES.includes(raw?.envMode as EnvMode)
     ? (raw!.envMode as EnvMode)
     : "fe-local-be-dev";
+  const portPolicy: PortPolicy = VALID_PORT_POLICIES.includes(raw?.portPolicy as PortPolicy)
+    ? (raw!.portPolicy as PortPolicy)
+    : "strict";
+
+  const seenAppIds = new Set<string>();
+  const apps: FrontendAppConfig[] = [];
+  if (Array.isArray(raw?.apps)) {
+    for (let i = 0; i < raw.apps.length; i++) {
+      const app = sanitizeFrontendApp(raw.apps[i], i);
+      if (seenAppIds.has(app.id)) app.id = `${app.id}-${i + 1}`;
+      seenAppIds.add(app.id);
+      apps.push(app);
+    }
+  }
+
   return {
     id: id || `profile-${idx + 1}`,
-    name: String(raw?.name || "Unnamed Profile").trim().slice(0, 80),
+    name: String(raw?.name || "Unnamed Workspace").trim().slice(0, 80),
     repo: String(raw?.repo || "").trim(),
     envMode,
+    portPolicy,
     feUrl: String(raw?.feUrl || "").trim(),
     beUrl: String(raw?.beUrl || "").trim(),
     feHealthUrl: String(raw?.feHealthUrl || "").trim(),
@@ -126,7 +181,45 @@ export function sanitizeProfile(raw: Partial<ProjectProfile> | undefined, idx = 
     storageState: expandHomePath(raw?.storageState),
     ignoreOrigins: String(raw?.ignoreOrigins || "").trim(),
     testCmd: String(raw?.testCmd || "").trim(),
+    feTestCmd: String(raw?.feTestCmd || "").trim(),
+    beTestCmd: String(raw?.beTestCmd || "").trim(),
+    apps,
   };
+}
+
+export function resolveProfileApps(profile: ProjectProfile): FrontendAppConfig[] {
+  if (Array.isArray(profile.apps) && profile.apps.length > 0) {
+    return profile.apps;
+  }
+  if (profile.feUrl || profile.feCwd || profile.feCmd || profile.storageState || profile.feTestCmd) {
+    return [
+      {
+        id: "default",
+        name: "Frontend",
+        url: profile.feUrl,
+        healthUrl: profile.feHealthUrl,
+        cmd: profile.feCmd,
+        cwd: profile.feCwd,
+        storageState: profile.storageState,
+        testCmd: profile.feTestCmd || profile.testCmd,
+        repo: profile.repo,
+      },
+    ];
+  }
+  return [];
+}
+
+export function resolveProfileApp(profile: ProjectProfile, appId: string): FrontendAppConfig {
+  const cleanId = String(appId || "").trim().toLowerCase();
+  const apps = resolveProfileApps(profile);
+  const found = apps.find((a) => a.id.toLowerCase() === cleanId);
+  if (!found) {
+    const available = apps.map((a) => a.id).join(", ") || "(none)";
+    throw new Error(
+      `[BLOCKED] App '${appId}' is not configured in workspace '${profile.name}' (available: ${available}). Add '${appId}' in Apps & Environments instead of falling back to another app.`
+    );
+  }
+  return found;
 }
 
 export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefined): DeliveryConfig {
@@ -232,7 +325,18 @@ export function getActiveProfile(config: DeliveryConfig): ProjectProfile {
   return config.profiles.find((p) => p.id === config.activeProfileId) || config.profiles[0];
 }
 
-export function resolveProfileProjectDir(profile: ProjectProfile, fallbackDir: string): string {
+export function resolveProfileProjectDir(profile: ProjectProfile, fallbackDir: string, appId?: string): string {
+  const layer = String(appId || "").trim().toLowerCase();
+  if (layer === "be" || layer === "backend") {
+    if (profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
+    return fallbackDir;
+  }
+  if (layer && layer !== "fe") {
+    const match = resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer);
+    if (match?.cwd && fs.existsSync(match.cwd)) return match.cwd;
+  }
+  const firstAppWithCwd = resolveProfileApps(profile).find((a) => a.cwd && fs.existsSync(a.cwd));
+  if (firstAppWithCwd) return firstAppWithCwd.cwd;
   if (profile.feCwd && fs.existsSync(profile.feCwd)) return profile.feCwd;
   if (profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
   return fallbackDir;

@@ -8,12 +8,17 @@
  */
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
+import path from "node:path";
 
 export type EnvMode = "deployed" | "fe-local-be-dev" | "fullstack-local";
+export type PortPolicy = "strict" | "ephemeral" | "replace";
 
 export const VALID_ENV_MODES: readonly EnvMode[] = ["deployed", "fe-local-be-dev", "fullstack-local"];
+export const VALID_PORT_POLICIES: readonly PortPolicy[] = ["strict", "ephemeral", "replace"];
 
 export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS: readonly string[] = [
   "api.iconify.design",
@@ -38,6 +43,15 @@ export const DEFAULT_IGNORED_THIRD_PARTY_DOMAINS: readonly string[] = [
   "cdnjs.cloudflare.com",
 ];
 
+export interface EnvAppInput {
+  id: string;
+  url: string;
+  healthUrl?: string;
+  cmd?: string;
+  cwd?: string;
+  storageState?: string;
+}
+
 export interface EnvConfigInput {
   envMode: string;
   feUrl?: string;
@@ -48,13 +62,31 @@ export interface EnvConfigInput {
   feCwd?: string;
   beCmd?: string;
   beCwd?: string;
+  apps?: EnvAppInput[];
+  portPolicy?: PortPolicy | string;
+  allowForeignPort?: boolean;
+}
+
+export interface ValidatedEnvApp {
+  id: string;
+  url: string;
+  origin: string;
+  storageState?: string;
 }
 
 export interface ValidatedEnvConfig {
   envMode: EnvMode;
+  portPolicy?: PortPolicy;
   feUrl: string;
   beUrl: string;
   expectedApiOrigin: string;
+  feOrigins?: string[];
+  apps?: Record<string, ValidatedEnvApp>;
+}
+
+export interface PortOwnerInfo {
+  pid: number;
+  cwd: string | null;
 }
 
 export interface HttpProbeResult {
@@ -76,6 +108,7 @@ export interface NetworkAuditOptions {
   envMode: EnvMode | string;
   expectedApiOrigin: string | null;
   feOrigin?: string | null;
+  feOrigins?: string[];
   requireApiCalls?: boolean;
   ignoreOrigins?: string[];
 }
@@ -179,32 +212,161 @@ function assertHttpUrl(rawUrl: string, label: string): URL {
   return parsed;
 }
 
+function canonicalPathSafe(p: string | undefined): string {
+  if (!p) return "";
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+export function extractUrlPort(rawUrl: string): number | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.port) {
+      const p = Number(u.port);
+      return Number.isInteger(p) && p > 0 ? p : null;
+    }
+    return u.protocol === "https:" ? 443 : 80;
+  } catch {
+    return null;
+  }
+}
+
+export function replaceUrlPort(rawUrl: string, newPort: number): string {
+  const u = new URL(rawUrl);
+  u.port = String(newPort);
+  return u.toString().replace(/\/$/, rawUrl.endsWith("/") ? "/" : "");
+}
+
+export function allocateFreePort(host = "127.0.0.1"): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once("error", reject);
+    srv.listen(0, host, () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+  });
+}
+
+export function inspectPortOwner(port: number): PortOwnerInfo | null {
+  if (!Number.isInteger(port) || port <= 0 || process.platform === "win32") return null;
+  try {
+    const raw = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3000,
+    });
+    const pidLine = raw
+      .split(/\r?\n/)
+      .find((l) => l.startsWith("p") && /^\d+$/.test(l.slice(1)));
+    if (!pidLine) return null;
+    const pid = Number(pidLine.slice(1));
+    let cwd: string | null = null;
+    if (process.platform === "linux") {
+      try {
+        cwd = canonicalPathSafe(fs.readlinkSync(`/proc/${pid}/cwd`));
+      } catch {
+        cwd = null;
+      }
+    } else {
+      try {
+        const cwdRaw = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
+          encoding: "utf-8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: 3000,
+        });
+        const nLine = cwdRaw.split(/\r?\n/).find((l) => l.startsWith("n"));
+        if (nLine && nLine.length > 1) cwd = canonicalPathSafe(nLine.slice(1));
+      } catch {
+        cwd = null;
+      }
+    }
+    return { pid, cwd };
+  } catch {
+    return null;
+  }
+}
+
+export function isCwdMatchingTarget(ownerCwd: string | null, expectedCwd: string | undefined): boolean {
+  if (!ownerCwd || !expectedCwd) return true;
+  const canonOwner = canonicalPathSafe(ownerCwd);
+  const canonExpected = canonicalPathSafe(expectedCwd);
+  return (
+    canonOwner === canonExpected ||
+    canonOwner.startsWith(canonExpected + path.sep) ||
+    canonExpected.startsWith(canonOwner + path.sep)
+  );
+}
+
 export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
   const mode = cfg.envMode as EnvMode;
   if (!VALID_ENV_MODES.includes(mode)) {
     throw new Error(`Invalid --env-mode '${cfg.envMode}'. Expected: ${VALID_ENV_MODES.join(", ")}.`);
   }
+  const rawPolicy = String(cfg.portPolicy || "strict").toLowerCase() as PortPolicy;
+  if (!VALID_PORT_POLICIES.includes(rawPolicy)) {
+    throw new Error(`Invalid --port-policy '${cfg.portPolicy}'. Expected: ${VALID_PORT_POLICIES.join(", ")}.`);
+  }
+
+  const normalizedApps: EnvAppInput[] =
+    Array.isArray(cfg.apps) && cfg.apps.length > 0
+      ? cfg.apps
+      : cfg.feUrl
+        ? [{ id: "default", url: cfg.feUrl, healthUrl: cfg.feHealthUrl, cmd: cfg.feCmd, cwd: cfg.feCwd }]
+        : [];
+
+  if (normalizedApps.length === 0) {
+    throw new Error(
+      mode === "deployed"
+        ? "Mode 'deployed' requires --url pointing to the target domain."
+        : `Mode '${mode}' requires local --fe-url with explicit port (or --app <id>=<url>).`
+    );
+  }
+
+  const appsMap: Record<string, ValidatedEnvApp> = {};
+  const feOrigins: string[] = [];
+  for (const app of normalizedApps) {
+    const cleanId = String(app.id || "").trim().toLowerCase();
+    if (!cleanId) throw new Error("Each configured app must have a non-empty id.");
+    const parsedApp = assertHttpUrl(app.url, `--app ${cleanId}`);
+    if ((mode === "fe-local-be-dev" || mode === "fullstack-local") && !isLocalUrl(app.url)) {
+      throw new Error(`Mode '${mode}' requires local URL for app '${cleanId}' (got '${app.url}').`);
+    }
+    appsMap[cleanId] = {
+      id: cleanId,
+      url: app.url,
+      origin: parsedApp.origin,
+      ...(app.storageState ? { storageState: app.storageState } : {}),
+    };
+    if (!feOrigins.includes(parsedApp.origin)) feOrigins.push(parsedApp.origin);
+  }
+
+  const primaryFeUrl = normalizedApps[0].url;
+  const primaryFeParsed = assertHttpUrl(primaryFeUrl, "--fe-url");
 
   if (mode === "deployed") {
-    if (!cfg.feUrl) throw new Error("Mode 'deployed' requires --url pointing to the target domain.");
-    const u = assertHttpUrl(cfg.feUrl, "--url");
-    const beTarget = cfg.beUrl ? assertHttpUrl(cfg.beUrl, "--be-url") : u;
+    const beTarget = cfg.beUrl ? assertHttpUrl(cfg.beUrl, "--be-url") : primaryFeParsed;
     return {
       envMode: mode,
-      feUrl: cfg.feUrl,
-      beUrl: cfg.beUrl || u.origin,
+      portPolicy: rawPolicy,
+      feUrl: primaryFeUrl,
+      beUrl: cfg.beUrl || primaryFeParsed.origin,
       expectedApiOrigin: beTarget.origin,
+      feOrigins,
+      apps: appsMap,
     };
   }
 
   if (mode === "fe-local-be-dev") {
-    if (!cfg.feUrl) {
-      throw new Error("Mode 'fe-local-be-dev' requires local --fe-url with explicit port.");
-    }
-    assertHttpUrl(cfg.feUrl, "--fe-url");
-    if (!isLocalUrl(cfg.feUrl)) {
-      throw new Error(`Mode 'fe-local-be-dev' requires local --fe-url with explicit port (got '${cfg.feUrl}').`);
-    }
     if (!cfg.beUrl) {
       throw new Error("Mode 'fe-local-be-dev' requires a remote deployed Dev --be-url.");
     }
@@ -216,19 +378,15 @@ export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
     }
     return {
       envMode: mode,
-      feUrl: cfg.feUrl,
+      portPolicy: rawPolicy,
+      feUrl: primaryFeUrl,
       beUrl: cfg.beUrl,
       expectedApiOrigin: beParsed.origin,
+      feOrigins,
+      apps: appsMap,
     };
   }
 
-  if (!cfg.feUrl) {
-    throw new Error("Mode 'fullstack-local' requires local --fe-url with explicit port.");
-  }
-  assertHttpUrl(cfg.feUrl, "--fe-url");
-  if (!isLocalUrl(cfg.feUrl)) {
-    throw new Error(`Mode 'fullstack-local' requires local --fe-url with explicit port (got '${cfg.feUrl}').`);
-  }
   if (!cfg.beUrl) {
     throw new Error("Mode 'fullstack-local' requires local --be-url with explicit port.");
   }
@@ -240,9 +398,12 @@ export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
   }
   return {
     envMode: mode,
-    feUrl: cfg.feUrl,
+    portPolicy: rawPolicy,
+    feUrl: primaryFeUrl,
     beUrl: cfg.beUrl,
     expectedApiOrigin: beParsed.origin,
+    feOrigins,
+    apps: appsMap,
   };
 }
 
@@ -309,17 +470,40 @@ export async function waitForUrl(
   );
 }
 
+const STATIC_ASSET_PATH_RE =
+  /\.(?:png|jpe?g|gif|webp|svg|ico|css|map|woff2?|ttf|eot|wasm|js|mjs|cjs|ts|tsx|jsx|html|txt|xml)$/i;
+const STATIC_FE_FETCH_RE =
+  /(?:^|\/)(?:locales?|i18n|translations?|assets|static|images|img|fonts|_next\/static|@vite|@fs|@id|node_modules)\/|manifest\.json$/i;
+
+export function isStaticAssetFetch(pathname: string): boolean {
+  const clean = String(pathname || "").split("?")[0];
+  if (!clean) return false;
+  if (STATIC_ASSET_PATH_RE.test(clean)) return true;
+  if (clean.endsWith(".json") && STATIC_FE_FETCH_RE.test(clean)) return true;
+  return /^\/(?:@vite|@fs|@id|_next\/static)\//.test(clean);
+}
+
 export function auditNetworkOrigin(
   networkLog: NetworkLogEntry[],
-  { envMode, expectedApiOrigin, feOrigin, requireApiCalls = false, ignoreOrigins = [] }: NetworkAuditOptions
+  { envMode, expectedApiOrigin, feOrigin, feOrigins = [], requireApiCalls = false, ignoreOrigins = [] }: NetworkAuditOptions
 ): NetworkAuditResult {
-  const allowed = new Set([expectedApiOrigin, feOrigin].filter((v): v is string => Boolean(v)));
+  const allFeOrigins = [...new Set([feOrigin, ...feOrigins].filter((v): v is string => Boolean(v)))];
+  const allowed = new Set([expectedApiOrigin, ...allFeOrigins].filter((v): v is string => Boolean(v)));
+  const feOnlySet = new Set(allFeOrigins);
+  const beOnlySet = new Set([expectedApiOrigin].filter((v): v is string => Boolean(v)));
   const rawApiCalls = networkLog.filter((e) => e.isApi);
   const ignoredThirdPartyCalls: NetworkLogEntry[] = [];
   const apiCalls: NetworkLogEntry[] = [];
 
   for (const call of rawApiCalls) {
-    if (!isOriginAllowed(call.origin, allowed) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
+    const isFeOnlyStatic =
+      feOnlySet.size > 0 &&
+      isOriginAllowed(call.origin, feOnlySet) &&
+      (!expectedApiOrigin || !isOriginAllowed(call.origin, beOnlySet) || feOnlySet.has(expectedApiOrigin)) &&
+      isStaticAssetFetch(call.pathname);
+    if (isFeOnlyStatic) {
+      ignoredThirdPartyCalls.push(call);
+    } else if (!isOriginAllowed(call.origin, allowed) && isThirdPartyTelemetryOrAsset(call.origin, ignoreOrigins)) {
       ignoredThirdPartyCalls.push(call);
     } else {
       apiCalls.push(call);
@@ -388,50 +572,168 @@ export class EnvOrchestrator {
     return child;
   }
 
-  async prepare(): Promise<ValidatedEnvConfig> {
-    const { envMode, feUrl, beUrl } = this.validated;
-    const beHealth = this.rawCfg.beHealthUrl || beUrl;
-    const feHealth = this.rawCfg.feHealthUrl || feUrl;
+  private async _guardOrPrepareLocalPort({
+    label,
+    targetUrl,
+    healthUrl,
+    cmd,
+    cwd,
+    env,
+    timeoutMs,
+  }: {
+    label: string;
+    targetUrl: string;
+    healthUrl: string;
+    cmd?: string;
+    cwd?: string;
+    env?: Record<string, string>;
+    timeoutMs: number;
+  }): Promise<{ url: string; healthUrl: string }> {
+    const { portPolicy } = this.validated;
+    const allowForeignPort = Boolean(this.rawCfg.allowForeignPort);
 
-    if (envMode === "fullstack-local") {
-      const p = await probeHttp(beHealth, 2000);
-      if (!p.ok) {
-        if (!this.rawCfg.beCmd) {
-          throw new Error(
-            `[BLOCKED] Mode 'fullstack-local' requires Backend at ${beHealth} (${p.error || `HTTP ${p.status}`}). Start BE locally or pass --be-cmd.`
-          );
-        }
-        console.log(`[PHASE] Starting local Backend (${beHealth})`);
-        const beChild = this._spawn(this.rawCfg.beCmd, { cwd: this.rawCfg.beCwd, label: "BE-LOCAL" });
-        const beEntry = this.children[this.children.length - 1];
-        await waitForUrl(beHealth, {
-          timeoutMs: 90000,
-          label: "Local Backend",
-          child: beChild,
-          getOutputTail: beEntry?.getTail,
-        });
+    if (portPolicy === "ephemeral") {
+      if (!cmd) {
+        throw new Error(
+          `[BLOCKED] Port policy 'ephemeral' requires a start command for ${label} so it can bind an isolated free port.`
+        );
       }
-      console.log(`[ENV OK] Local Backend ready: ${beHealth}`);
-    } else if (envMode === "fe-local-be-dev") {
-      const p = await probeHttp(beHealth, 5000);
-      if (!p.ok) {
-        throw new Error(`[BLOCKED] Dev Backend ${beHealth} unreachable (${p.error || `HTTP ${p.status}`}).`);
-      }
-      console.log(`[ENV OK] Dev Backend reachable: ${beHealth} (HTTP ${p.status})`);
+      const freePort = await allocateFreePort("127.0.0.1");
+      const nextUrl = replaceUrlPort(targetUrl, freePort);
+      const nextHealth = replaceUrlPort(healthUrl, freePort);
+      console.log(`[PHASE] Starting isolated ${label} on ephemeral port ${freePort} (${nextHealth})`);
+      const child = this._spawn(cmd, {
+        cwd,
+        env: { PORT: String(freePort), STRICT_PORT: "true", ...(env || {}) },
+        label,
+      });
+      const entry = this.children[this.children.length - 1];
+      await waitForUrl(nextHealth, {
+        timeoutMs,
+        label,
+        child,
+        getOutputTail: entry?.getTail,
+      });
+      return { url: nextUrl, healthUrl: nextHealth };
     }
 
-    if (envMode === "fullstack-local" || envMode === "fe-local-be-dev") {
-      const p = await probeHttp(feHealth, 2000);
-      if (!p.ok) {
-        if (!this.rawCfg.feCmd) {
+    const expectedPort = extractUrlPort(healthUrl) || extractUrlPort(targetUrl);
+    const probe = await probeHttp(healthUrl, 2000);
+    if (probe.ok) {
+      const owner = expectedPort ? inspectPortOwner(expectedPort) : null;
+      if (owner && expectedPort && cwd && !isCwdMatchingTarget(owner.cwd, cwd)) {
+        if (portPolicy === "replace") {
+          console.log(
+            `[ENV] Replacing foreign process on port ${expectedPort} (pid ${owner.pid}, cwd '${owner.cwd || "unknown"}') for ${label}`
+          );
+          try {
+            process.kill(owner.pid, "SIGTERM");
+          } catch {
+            // already exited
+          }
+          const releaseDeadline = Date.now() + 2500;
+          while (Date.now() < releaseDeadline) {
+            if (!inspectPortOwner(expectedPort)) break;
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          if (inspectPortOwner(expectedPort)) {
+            try {
+              process.kill(owner.pid, "SIGKILL");
+            } catch {
+              // ignore
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        } else if (!allowForeignPort) {
           throw new Error(
-            `[BLOCKED] Mode '${envMode}' requires Frontend at ${feHealth} (${p.error || `HTTP ${p.status}`}). Start FE locally or pass --fe-cmd.`
+            `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${owner.pid} running from '${owner.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}'). Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.`
           );
         }
-        console.log(`[PHASE] Starting local Frontend (${feHealth} -> BE ${beUrl})`);
+      } else {
+        console.log(`[ENV OK] ${label} ready: ${healthUrl}${owner ? ` (pid ${owner.pid} verified)` : ""}`);
+        return { url: targetUrl, healthUrl };
+      }
+    }
+
+    if (!cmd) {
+      throw new Error(
+        `[BLOCKED] Mode '${this.validated.envMode}' requires ${label} at ${healthUrl} (${probe.error || `HTTP ${probe.status}`}). Start it locally or configure start command.`
+      );
+    }
+
+    console.log(`[PHASE] Starting ${label} (${healthUrl})`);
+    const child = this._spawn(cmd, {
+      cwd,
+      env: {
+        ...(expectedPort ? { PORT: String(expectedPort) } : {}),
+        STRICT_PORT: "true",
+        ...(env || {}),
+      },
+      label,
+    });
+    const entry = this.children[this.children.length - 1];
+    await waitForUrl(healthUrl, {
+      timeoutMs,
+      label,
+      child,
+      getOutputTail: entry?.getTail,
+    });
+    console.log(`[ENV OK] ${label} ready: ${healthUrl}`);
+    return { url: targetUrl, healthUrl };
+  }
+
+  async prepare(): Promise<ValidatedEnvConfig> {
+    const { envMode } = this.validated;
+    let beUrl = this.validated.beUrl;
+    const rawBeHealth = this.rawCfg.beHealthUrl || beUrl;
+
+    if (envMode === "fullstack-local") {
+      const bePrepared = await this._guardOrPrepareLocalPort({
+        label: "Local Backend",
+        targetUrl: beUrl,
+        healthUrl: rawBeHealth,
+        cmd: this.rawCfg.beCmd,
+        cwd: this.rawCfg.beCwd,
+        timeoutMs: 90000,
+      });
+      beUrl = bePrepared.url;
+    } else if (envMode === "fe-local-be-dev") {
+      const p = await probeHttp(rawBeHealth, 5000);
+      if (!p.ok) {
+        throw new Error(`[BLOCKED] Dev Backend ${rawBeHealth} unreachable (${p.error || `HTTP ${p.status}`}).`);
+      }
+      console.log(`[ENV OK] Dev Backend reachable: ${rawBeHealth} (HTTP ${p.status})`);
+    }
+
+    const appInputs: EnvAppInput[] =
+      Array.isArray(this.rawCfg.apps) && this.rawCfg.apps.length > 0
+        ? this.rawCfg.apps
+        : [
+            {
+              id: "default",
+              url: this.validated.feUrl,
+              healthUrl: this.rawCfg.feHealthUrl,
+              cmd: this.rawCfg.feCmd,
+              cwd: this.rawCfg.feCwd,
+            },
+          ];
+
+    const resolvedApps: Record<string, ValidatedEnvApp> = {};
+    const feOrigins: string[] = [];
+
+    for (const app of appInputs) {
+      const cleanId = app.id.trim().toLowerCase();
+      const appHealth = app.healthUrl || app.url;
+      let finalUrl = app.url;
+
+      if (envMode === "fullstack-local" || envMode === "fe-local-be-dev") {
         const forceLocalApi = envMode === "fullstack-local";
-        const feChild = this._spawn(this.rawCfg.feCmd, {
-          cwd: this.rawCfg.feCwd,
+        const fePrepared = await this._guardOrPrepareLocalPort({
+          label: cleanId === "default" ? "Local Frontend" : `Local App (${cleanId})`,
+          targetUrl: app.url,
+          healthUrl: appHealth,
+          cmd: app.cmd,
+          cwd: app.cwd,
           env: {
             VERIFY_BACKEND_URL: beUrl,
             VITE_API_URL: forceLocalApi ? beUrl : process.env.VITE_API_URL || beUrl,
@@ -439,26 +741,40 @@ export class EnvOrchestrator {
             REACT_APP_API_URL: forceLocalApi ? beUrl : process.env.REACT_APP_API_URL || beUrl,
             NUXT_PUBLIC_API_BASE: forceLocalApi ? beUrl : process.env.NUXT_PUBLIC_API_BASE || beUrl,
           },
-          label: "FE-LOCAL",
-        });
-        const feEntry = this.children[this.children.length - 1];
-        await waitForUrl(feHealth, {
           timeoutMs: 60000,
-          label: "Local Frontend",
-          child: feChild,
-          getOutputTail: feEntry?.getTail,
         });
+        finalUrl = fePrepared.url;
+      } else {
+        const p = await probeHttp(appHealth, 5000);
+        if (!p.ok) {
+          throw new Error(`[BLOCKED] Deployed target ${appHealth} unreachable (${p.error || `HTTP ${p.status}`}).`);
+        }
+        console.log(`[ENV OK] Deployed target reachable: ${appHealth} (HTTP ${p.status})`);
       }
-      console.log(`[ENV OK] Local Frontend ready: ${feHealth}`);
-    } else {
-      const p = await probeHttp(feHealth, 5000);
-      if (!p.ok) {
-        throw new Error(`[BLOCKED] Deployed domain ${feHealth} unreachable (${p.error || `HTTP ${p.status}`}).`);
-      }
-      console.log(`[ENV OK] Deployed target reachable: ${feHealth} (HTTP ${p.status})`);
+
+      const origin = normalizeOrigin(finalUrl);
+      resolvedApps[cleanId] = {
+        id: cleanId,
+        url: finalUrl,
+        origin,
+        ...(app.storageState ? { storageState: app.storageState } : {}),
+      };
+      if (!feOrigins.includes(origin)) feOrigins.push(origin);
     }
 
-    return this.validated;
+    const firstId = appInputs[0].id.trim().toLowerCase();
+    const finalFeUrl = resolvedApps[firstId].url;
+    const expectedApiOrigin = normalizeOrigin(beUrl);
+
+    return {
+      envMode,
+      portPolicy: this.validated.portPolicy,
+      feUrl: finalFeUrl,
+      beUrl,
+      expectedApiOrigin,
+      feOrigins,
+      apps: resolvedApps,
+    };
   }
 
   async teardown(graceMs = 2000): Promise<void> {

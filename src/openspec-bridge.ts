@@ -62,6 +62,7 @@ export interface OpenSpecInitLocalResult {
   alreadyInitialized: boolean;
   excludePath: string | null;
   excludeAdded: boolean;
+  excludeSkippedTracked?: boolean;
 }
 
 export interface OpenSpecArchiveResult {
@@ -290,27 +291,36 @@ export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocal
 
   let excludePath: string | null = null;
   let excludeAdded = false;
+  let excludeSkippedTracked = false;
   try {
-    const commonDirRaw = execFileSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+    const trackedOpenSpec = execFileSync("git", ["-C", root, "ls-files", "--", "openspec"], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    if (commonDirRaw) {
-      const commonDir = path.resolve(root, commonDirRaw);
-      excludePath = path.join(commonDir, "info", "exclude");
-      fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-      const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf-8") : "";
-      const hasRule = existing
-        .split(/\r?\n/)
-        .some((line) => line.trim() === "openspec/" || line.trim() === "/openspec/");
-      if (!hasRule) {
-        const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-        fs.appendFileSync(
-          excludePath,
-          `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`,
-          "utf-8"
-        );
-        excludeAdded = true;
+    if (trackedOpenSpec) {
+      excludeSkippedTracked = true;
+    } else {
+      const commonDirRaw = execFileSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
+      if (commonDirRaw) {
+        const commonDir = path.resolve(root, commonDirRaw);
+        excludePath = path.join(commonDir, "info", "exclude");
+        fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+        const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf-8") : "";
+        const hasRule = existing
+          .split(/\r?\n/)
+          .some((line) => line.trim() === "openspec/" || line.trim() === "/openspec/");
+        if (!hasRule) {
+          const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+          fs.appendFileSync(
+            excludePath,
+            `${prefix}# Local-only OpenSpec workspace (invisible to team / PRs)\nopenspec/\n`,
+            "utf-8"
+          );
+          excludeAdded = true;
+        }
       }
     }
   } catch {
@@ -323,6 +333,7 @@ export function initOpenSpecLocal(projectDir = process.cwd()): OpenSpecInitLocal
     alreadyInitialized,
     excludePath,
     excludeAdded,
+    ...(excludeSkippedTracked ? { excludeSkippedTracked: true } : {}),
   };
 }
 

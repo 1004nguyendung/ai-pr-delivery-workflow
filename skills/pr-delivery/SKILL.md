@@ -13,7 +13,7 @@ description: >-
 # PR Delivery Workflow (`pr-delivery`)
 
 ## Rule & CLI Resolution
-Resolve relative paths from this skill's repository root (`../../rules/`, `../../prompts/`, `../../bin/pr-delivery.mjs`):
+Resolve the canonical realpath of this `SKILL.md` first (dereferencing symlinks such as `~/.gemini/config/skills/pr-delivery`), then resolve relative paths from the repository root (`../../rules/`, `../../prompts/`, `../../bin/pr-delivery.mjs`):
 - **Phase 0 & Step 1 Rules:** `rules/engineering-rules.md` (R1–R3, R5) + `rules/ac-evidence-rules.md` (E1) + `rules/openspec-verify-rules.md` (O1 when `openspec/` exists)
 - **Step 2 Rules:** `rules/engineering-rules.md` (R3, R5)
 - **Step 3 Rules:** `rules/adversarial-review-rules.md` (Rules 1–4) + `rules/ac-evidence-rules.md` (E2, E4) + `rules/openspec-verify-rules.md` (O2–O4)
@@ -41,9 +41,9 @@ Users only type **1 keyword + link/key/description**:
    - For Backlog ticket URL / issue key → run `pr-delivery ticket <URL_OR_KEY>` (reads `BACKLOG_API_KEY` from env or `~/.pr-delivery-config.json`).
    - For GitHub PR URL → run `pr-delivery intake <PR_URL>` plus `gh pr diff`.
    - Always respect **R3.1 (PR State Guard)**: check `state` (`OPEN` vs `MERGED`) before triggering Conflict Branch 2.
-2. **Audit against the REAL codebase (FE + BE if applicable):**
+2. **Audit against the REAL codebase (Multi-App FE + BE if applicable):**
    - Locate exact files/lines (`file:line`), existing DTOs/schemas, limits, validation rules, permissions, and current UI behavior.
-   - Determine layer ownership: `FE only`, `BE only`, or `FE + BE (Fullstack)`.
+   - Output an explicit **Affected Apps Matrix** identifying every impacted app/portal (e.g. `advertiser`, `publisher`, `admin`, `backend`) — never assume only 1 frontend portal is affected when shared features/contracts touch multiple apps.
 3. **Evaluate the Q&A Clarity Gate:**
    - Check for: (a) vague/missing Acceptance Criteria, (b) contradictions between ticket/Figma/reviewer comment and current codebase behavior, (c) unconfirmed edge cases (permissions, empty/error states, limits, race conditions, backward compatibility).
    - **If ANY blocker or ambiguity exists:**
@@ -92,9 +92,11 @@ Users only type **1 keyword + link/key/description**:
    - **Rule 4 (`Implicit Invariants & Counterexamples`):** List 2–5 implicit invariants, hunt null/boundary/concurrency/BE-FE mismatch counterexamples, and halt via Branch 3 if any invariant breaks.
 4. Run **1-to-1 AC Evidence Check** (`rules/ac-evidence-rules.md`):
    - **BE/Logic:** Sanitized command/test/API outputs mapped 1-to-1 to every `AC-x`.
-   - **FE / Fullstack:** Verify against the **real running environment** (never mock HTML):
+   - **FE / Multi-App / Fullstack:** Verify against the **real running environment** (never mock HTML):
      - Scaffold straight from OpenSpec scenarios when active: `pr-delivery openspec scaffold <change-id> --out /tmp/verify.mjs`.
-     - Run `pr-delivery verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--storage-state /tmp/<app>.auth.json] --require-api-calls --auto-log-task <TASK_REF> --out-dir <evidenceRoot>/<runId>`.
+     - For multi-app flows (e.g. `advertiser` + `publisher` + `admin`), pass `--apps advertiser,admin` (strictly errors if an app is unconfigured; never falls back to another portal's port) and use `await driver.switchApp("admin")` inside the verify script to switch portal URL + role `storageState` in one continuous video.
+     - Use `--port-policy strict` (default: hard-blocks if another branch/sub-agent occupies the port) or `--port-policy ephemeral` (auto-allocates isolated free ports for parallel sub-agents).
+     - Run `pr-delivery verify /tmp/verify.mjs --env-mode <deployed|fe-local-be-dev|fullstack-local> [--apps <csv>] [--port-policy <strict|ephemeral>] [--storage-state /tmp/<app>.auth.json] --require-api-calls --auto-log-task <TASK_REF> --out-dir <evidenceRoot>/<runId>`.
 5. Run `pr-delivery security --staged --auto-log-task <TASK_REF> .`.
 6. **Exception Handling:**
    - **Branch 3 (Verify/Security Fail):** Halt, log `STATUS=FAIL`, retry fix at most **2 times** within scope, then escalate.

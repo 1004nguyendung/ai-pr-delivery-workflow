@@ -18,11 +18,13 @@ import {
   expandHomePath,
   loadConfig,
   redactConfigForClient,
+  resolveProfileApp,
+  resolveProfileApps,
   resolveProfileProjectDir,
   saveConfig,
   validateAndNormalizeConfig,
 } from "../src/console/config-store.js";
-import { JobRunner } from "../src/console/runner.js";
+import { detectProjectTestCommand, JobRunner } from "../src/console/runner.js";
 import {
   closeServerGracefully,
   createConsoleServer,
@@ -31,9 +33,11 @@ import {
   resolveSafeEvidenceFile,
 } from "../src/console/server.js";
 import {
+  allocateFreePort,
   auditNetworkOrigin,
   EnvOrchestrator,
   isLocalUrl,
+  isStaticAssetFetch,
   recommendEnvMode,
   validateEnvConfig,
 } from "../src/env-orchestrator.js";
@@ -1889,5 +1893,451 @@ test("Regression (v2.5.3): Graceful shutdown kills stubborn jobs before exit, GH
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 12. v2.6.0 Complete P2 Hardening & Full Console/CLI Parity Regressions ---
+test("Regression (v2.6.0): Static FE fetches ignored by --require-api-calls, PR latest review state, tracked openspec guard & expanded secret patterns", () => {
+  // 1. Static asset fetches on feOrigin (e.g. /locales/en.json, /@vite/client) MUST NOT falsely satisfy --require-api-calls
+  assert.equal(isStaticAssetFetch("/locales/en.json"), true);
+  assert.equal(isStaticAssetFetch("/@vite/client"), true);
+  assert.equal(isStaticAssetFetch("/api/v1/users"), false);
+
+  const onlyStaticFe = auditNetworkOrigin(
+    [
+      { method: "GET", origin: "http://localhost:5173", pathname: "/locales/en.json", isApi: true, status: 200 },
+      { method: "GET", origin: "http://localhost:5173", pathname: "/assets/logo.svg", isApi: true, status: 200 },
+    ],
+    {
+      envMode: "fullstack-local",
+      expectedApiOrigin: "http://localhost:8080",
+      feOrigin: "http://localhost:5173",
+      requireApiCalls: true,
+    }
+  );
+  assert.equal(onlyStaticFe.totalApiCalls, 0);
+  assert.equal(onlyStaticFe.missingApiCalls, true);
+  assert.equal(onlyStaticFe.originValid, false);
+
+  // Proxied /api/ calls on feOrigin STILL count as real API calls
+  const proxiedApi = auditNetworkOrigin(
+    [{ method: "GET", origin: "http://localhost:5173", pathname: "/api/orders", isApi: true, status: 200 }],
+    {
+      envMode: "fullstack-local",
+      expectedApiOrigin: "http://localhost:8080",
+      feOrigin: "http://localhost:5173",
+      requireApiCalls: true,
+    }
+  );
+  assert.equal(proxiedApi.totalApiCalls, 1);
+  assert.equal(proxiedApi.originValid, true);
+
+  // 2. PR Intake only surfaces active CHANGES_REQUESTED (not stale ones superseded by later APPROVED from same reviewer)
+  const supersededReview = evaluatePrGates({
+    ...makePr(),
+    reviews: {
+      nodes: [
+        { state: "CHANGES_REQUESTED", body: "Old nitpick", author: { login: "alice" } },
+        { state: "APPROVED", body: "Looks great now!", author: { login: "alice" } },
+        { state: "CHANGES_REQUESTED", body: "Still needs fix", author: { login: "bob" } },
+      ],
+    },
+    reviewDecision: "CHANGES_REQUESTED",
+  });
+  assert.equal(supersededReview.changeRequestReviews.length, 1);
+  assert.equal(supersededReview.changeRequestReviews[0].author, "bob");
+
+  // 3. Expanded generic secret patterns catch GITHUB_TOKEN, AUTH_TOKEN, DB_PASSWORD without false positives
+  assert.ok(scanTextForSecrets('GITHUB_TOKEN="AbCdEfGhIjKlMnOpQrSt"', "a.ts").length >= 1);
+  assert.ok(scanTextForSecrets('const authToken = "AbCdEfGhIjKlMnOpQrSt";', "b.ts").length >= 1);
+  assert.ok(scanTextForSecrets("DB_PASSWORD=SuperSecretPass12345", ".env.prod").length >= 1);
+  assert.equal(scanTextForSecrets("const authToken = process.env.AUTH_TOKEN;", "c.ts").length, 0);
+
+  // 4. initOpenSpecLocal MUST skip .git/info/exclude when openspec/ is already tracked by Git
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v260-tracked-os-"));
+  try {
+    execFileSync("git", ["-C", tmp, "init", "-q"]);
+    execFileSync("git", ["-C", tmp, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", tmp, "config", "user.name", "Test"]);
+    fs.mkdirSync(path.join(tmp, "openspec"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "openspec", "config.yaml"), "schema: spec-driven\n");
+    execFileSync("git", ["-C", tmp, "add", "openspec/config.yaml"]);
+    execFileSync("git", ["-C", tmp, "commit", "-qm", "track openspec"]);
+
+    const initRes = initOpenSpecLocal(tmp);
+    assert.equal(initRes.alreadyInitialized, true);
+    assert.equal(initRes.excludeAdded, false);
+    assert.equal(initRes.excludeSkippedTracked, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.6.0): Multi-repo test auto-detect, oversized Backlog attachment warning, Console PR Reply/Comment/Upload options & POST /api/logs", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v260-console-"));
+  const feRepo = path.join(tmp, "fe-app");
+  const beRepo = path.join(tmp, "be-java");
+  const pyRepo = path.join(tmp, "be-py");
+  const cfgPath = path.join(tmp, "config.json");
+  const logPath = path.join(tmp, "usage.md");
+  const evRoot = path.join(tmp, "evidence");
+  const runDir = path.join(evRoot, "run-1");
+
+  fs.mkdirSync(feRepo, { recursive: true });
+  fs.mkdirSync(beRepo, { recursive: true });
+  fs.mkdirSync(pyRepo, { recursive: true });
+  fs.mkdirSync(runDir, { recursive: true });
+
+  fs.writeFileSync(path.join(feRepo, "package.json"), JSON.stringify({ scripts: { test: "vitest run" } }));
+  fs.writeFileSync(path.join(feRepo, "yarn.lock"), "");
+  fs.writeFileSync(path.join(beRepo, "gradlew"), "#!/bin/sh\n");
+  fs.writeFileSync(path.join(pyRepo, "pyproject.toml"), "[tool.pytest.ini_options]\n");
+
+  try {
+    // 1. Multi-language test command auto-detection
+    assert.equal(detectProjectTestCommand(feRepo), "yarn test");
+    assert.equal(detectProjectTestCommand(beRepo), process.platform === "win32" ? "gradlew.bat test" : "./gradlew test");
+    assert.equal(detectProjectTestCommand(pyRepo), "pytest");
+
+    // 2. Oversized Backlog attachment records explicit skippedReason & renders in Markdown
+    const skippedRes = await downloadBacklogAttachments(
+      { spaceHost: "demo.backlog.com", spaceOrigin: "https://demo.backlog.com", issueKey: "PROJ-1" },
+      "fake-key",
+      [{ id: 1, name: "huge-recording.mp4", size: 25 * 1024 * 1024 }],
+      path.join(tmp, "atts")
+    );
+    assert.match(skippedRes[0].skippedReason || "", /20MB/);
+    const ticketMd = formatTicketMarkdown({ issueKey: "PROJ-1", summary: "Big file", attachments: skippedRes });
+    assert.match(ticketMd, /skipped: exceeds 20MB/);
+
+    // 3. Console runner builds pr-reply, ticket comment/attachments, multi-repo run-tests & upload --max-file-mb/--headed
+    const cfg = saveConfig(
+      {
+        evidenceRoot: evRoot,
+        usageLogFile: logPath,
+        integrations: { backlogSpaceHost: "demo.backlog.com", backlogApiKey: "k" },
+        profiles: [
+          {
+            id: "multi",
+            name: "Multi Repo",
+            repo: "org/app",
+            envMode: "fullstack-local",
+            feUrl: "",
+            beUrl: "",
+            feHealthUrl: "",
+            beHealthUrl: "",
+            feCmd: "",
+            feCwd: feRepo,
+            beCmd: "",
+            beCwd: beRepo,
+            verifyScript: "",
+            storageState: "",
+            ignoreOrigins: "",
+            feTestCmd: "",
+            beTestCmd: "",
+            testCmd: "",
+          },
+        ],
+        activeProfileId: "multi",
+      },
+      cfgPath
+    );
+    const runner = new JobRunner({ repoRoot: REPO_ROOT, configPath: cfgPath });
+    const profile = cfg.profiles[0];
+
+    const feTestSpec = runner.buildCommand("run-tests", { repoLayer: "fe" }, cfg, profile);
+    assert.equal(feTestSpec.cmd, "yarn test");
+    assert.equal(feTestSpec.cwd, feRepo);
+
+    const beTestSpec = runner.buildCommand("run-tests", { repoLayer: "be" }, cfg, profile);
+    assert.equal(beTestSpec.cmd, process.platform === "win32" ? "gradlew.bat test" : "./gradlew test");
+    assert.equal(beTestSpec.cwd, beRepo);
+
+    const replySpec = runner.buildCommand(
+      "pr-reply",
+      { threadId: "PRRT_abc123", body: "Fixed in abc", resolve: true, hostname: "git.corp.local" },
+      cfg,
+      profile
+    );
+    assert.ok(replySpec.args.includes("reply"));
+    assert.ok(replySpec.args.includes("--resolve"));
+    assert.ok(replySpec.args.includes("git.corp.local"));
+
+    const commentSpec = runner.buildCommand("ticket-fetch", { ticket: "PROJ-10", comment: "Q&A posted" }, cfg, profile);
+    assert.ok(commentSpec.args.includes("--comment"));
+    assert.ok(commentSpec.args.includes("Q&A posted"));
+
+    const uploadSpec = runner.buildCommand(
+      "evidence-upload",
+      { runId: "run-1", pr: "org/app#5", maxFileMb: 25, headed: true },
+      cfg,
+      profile
+    );
+    assert.ok(uploadSpec.args.includes("--max-file-mb"));
+    assert.ok(uploadSpec.args.includes("25"));
+    assert.ok(uploadSpec.args.includes("--headed"));
+
+    // 4. Console POST /api/logs appends structured usage log and GET /api/logs returns updated summary
+    const { server } = createConsoleServer({ configPath: cfgPath });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+    try {
+      const postRes = await fetch(`${base}/api/logs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: "PROJ-260",
+          type: "FULLSTACK",
+          mode: "task",
+          baselineMin: 40,
+          durationMin: 12,
+          stepsAuto: 9,
+          status: "PASS",
+          note: "Logged via Console UI",
+        }),
+      });
+      assert.equal(postRes.status, 201);
+      const logsData = (await (await fetch(`${base}/api/logs`)).json()) as {
+        rows: Array<{ task: string; status: string }>;
+        summary: { totalRuns: number; totalTimeSavedMin: number };
+      };
+      assert.equal(logsData.summary.totalRuns, 1);
+      assert.equal(logsData.summary.totalTimeSavedMin, 28);
+      assert.equal(logsData.rows[0].task, "PROJ-260");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.6.0): Multi-App Registry (advertiser/publisher/admin), Wrong-App Guard, multi-origin audit & Console multi-app routing", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v260-multiapp-"));
+  const advDir = path.join(tmp, "advertiser");
+  const pubDir = path.join(tmp, "publisher");
+  const admDir = path.join(tmp, "admin");
+  const beDir = path.join(tmp, "backend");
+  const cfgPath = path.join(tmp, "config.json");
+  for (const d of [advDir, pubDir, admDir, beDir]) fs.mkdirSync(d, { recursive: true });
+  fs.mkdirSync(path.join(admDir, "openspec", "changes"), { recursive: true });
+
+  // Spin up live mock HTTP server for admin only so health-check reports admin UP and others DOWN
+  const adminSrv = http.createServer((_req, res) => {
+    res.writeHead(200);
+    res.end("admin-ok");
+  });
+  await new Promise<void>((r) => adminSrv.listen(0, "127.0.0.1", r));
+  const adminPort = (adminSrv.address() as AddressInfo).port;
+
+  try {
+    const cfg = saveConfig(
+      {
+        profiles: [
+          {
+            id: "adplatform",
+            name: "AdPlatform",
+            repo: "org/adplatform",
+            envMode: "fullstack-local",
+            portPolicy: "ephemeral",
+            feUrl: "",
+            beUrl: "http://127.0.0.1:59960",
+            feHealthUrl: "",
+            beHealthUrl: "",
+            feCmd: "",
+            feCwd: "",
+            beCmd: "",
+            beCwd: beDir,
+            verifyScript: "/tmp/cross-portal.mjs",
+            storageState: "",
+            ignoreOrigins: "",
+            testCmd: "",
+            apps: [
+              { id: "advertiser", name: "Advertiser", url: "http://127.0.0.1:59961", healthUrl: "", cmd: "", cwd: advDir, storageState: "~/.adv.auth.json", testCmd: "yarn test:adv", repo: "" },
+              { id: "publisher", name: "Publisher", url: "http://127.0.0.1:59962", healthUrl: "", cmd: "", cwd: pubDir, storageState: "~/.pub.auth.json", testCmd: "yarn test:pub", repo: "" },
+              { id: "admin", name: "Admin", url: `http://127.0.0.1:${adminPort}`, healthUrl: "", cmd: "", cwd: admDir, storageState: "~/.adm.auth.json", testCmd: "yarn test:adm", repo: "" },
+            ],
+          },
+        ],
+        activeProfileId: "adplatform",
+      },
+      cfgPath
+    );
+
+    const profile = cfg.profiles[0];
+    assert.equal(resolveProfileApps(profile).length, 3);
+    assert.equal(resolveProfileApp(profile, "admin").cwd, admDir);
+    // Wrong-App Guard: requesting unconfigured app MUST block, never fall back to publisher
+    assert.throws(() => resolveProfileApp(profile, "billing"), /\[BLOCKED\] App 'billing' is not configured/);
+
+    // Multi-origin network audit allows proxied API calls from advertiser + publisher + admin, rejects rogue BE
+    const multiOk = auditNetworkOrigin(
+      [
+        { method: "POST", origin: "http://localhost:5173", pathname: "/api/campaigns", isApi: true, status: 201 },
+        { method: "POST", origin: "http://localhost:5175", pathname: "/api/approve", isApi: true, status: 200 },
+        { method: "GET", origin: "http://localhost:5174", pathname: "/api/placements", isApi: true, status: 200 },
+      ],
+      {
+        envMode: "fullstack-local",
+        expectedApiOrigin: "http://localhost:8080",
+        feOrigins: ["http://localhost:5173", "http://localhost:5174", "http://localhost:5175"],
+        requireApiCalls: true,
+      }
+    );
+    assert.equal(multiOk.originValid, true);
+    assert.equal(multiOk.totalApiCalls, 3);
+
+    const multiRogue = auditNetworkOrigin(
+      [{ method: "GET", origin: "https://rogue-dev.example.com", pathname: "/api/leak", isApi: true, status: 200 }],
+      {
+        envMode: "fullstack-local",
+        expectedApiOrigin: "http://localhost:8080",
+        feOrigins: ["http://localhost:5173", "http://localhost:5175"],
+      }
+    );
+    assert.equal(multiRogue.originValid, false);
+
+    // JobRunner routes multi-app verify, per-app auth-save, per-app run-tests & Wrong-App Guard
+    const runner = new JobRunner({ repoRoot: REPO_ROOT, configPath: cfgPath });
+    const verifySpec = runner.buildCommand("visual-verify-run", { apps: ["advertiser", "admin"], portPolicy: "ephemeral" }, cfg, profile);
+    assert.ok(verifySpec.args.includes("--apps"));
+    assert.ok(verifySpec.args.includes("advertiser,admin"));
+    assert.ok(verifySpec.args.includes("--port-policy"));
+    assert.ok(verifySpec.args.includes("ephemeral"));
+    assert.throws(() => runner.buildCommand("visual-verify-run", { apps: ["nonexistent"] }, cfg, profile), /\[BLOCKED\]/);
+
+    const admTestSpec = runner.buildCommand("run-tests", { repoLayer: "admin" }, cfg, profile);
+    assert.equal(admTestSpec.cmd, "yarn test:adm");
+    assert.equal(admTestSpec.cwd, admDir);
+
+    const pubAuthSpec = runner.buildCommand("auth-save", { appId: "publisher" }, cfg, profile);
+    assert.ok(pubAuthSpec.args.includes("http://127.0.0.1:59962"));
+
+    // Console /api/health-check & /api/openspec?layer=admin
+    const { server } = createConsoleServer({ configPath: cfgPath });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const hc = (await (
+        await fetch(`${base}/api/health-check`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profileId: "adplatform" }),
+        })
+      ).json()) as { apps: Array<{ id: string; ok: boolean }> };
+      assert.equal(hc.apps.length, 3);
+      assert.equal(hc.apps.find((a) => a.id === "admin")?.ok, true);
+      assert.equal(hc.apps.find((a) => a.id === "advertiser")?.ok, false);
+
+      const admOs = (await (await fetch(`${base}/api/openspec?layer=admin`)).json()) as {
+        initialized: boolean;
+        projectDir: string;
+      };
+      assert.equal(admOs.initialized, true);
+      assert.equal(admOs.projectDir, admDir);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  } finally {
+    await new Promise<void>((r) => adminSrv.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.6.0): Port Ownership Guard blocks foreign-branch port collisions in strict mode & isolates parallel runs in ephemeral mode", async () => {
+  if (process.platform === "win32") return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v260-ports-"));
+  const branchA = path.join(tmp, "branch-A-advertiser");
+  const branchB = path.join(tmp, "branch-B-advertiser");
+  const beDir = path.join(tmp, "backend");
+  for (const d of [branchA, branchB, beDir]) fs.mkdirSync(d, { recursive: true });
+
+  const portA = await allocateFreePort("127.0.0.1");
+  const bePort = await allocateFreePort("127.0.0.1");
+
+  // Spawn a separate process in branchA listening on portA (simulating another sub-agent on Branch A)
+  const serverScript = `const http=require("http");const s=http.createServer((_,r)=>{r.writeHead(200);r.end("ok")});s.listen(Number(process.env.PORT),"127.0.0.1");`;
+  const branchAProc = spawn("node", ["-e", serverScript], {
+    cwd: branchA,
+    env: { ...process.env, PORT: String(portA) },
+    stdio: "ignore",
+  });
+  const beProc = spawn("node", ["-e", serverScript], {
+    cwd: beDir,
+    env: { ...process.env, PORT: String(bePort) },
+    stdio: "ignore",
+  });
+
+  try {
+    // Wait until both mock servers are listening
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const okA = await fetch(`http://127.0.0.1:${portA}`).then((r) => r.ok).catch(() => false);
+      const okB = await fetch(`http://127.0.0.1:${bePort}`).then((r) => r.ok).catch(() => false);
+      if (okA && okB) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 1. Strict mode from branchB targeting branchA's port MUST hard-block (never silently verify Branch A!)
+    const strictForeign = new EnvOrchestrator({
+      envMode: "fullstack-local",
+      portPolicy: "strict",
+      feUrl: `http://127.0.0.1:${portA}`,
+      feCwd: branchB,
+      beUrl: `http://127.0.0.1:${bePort}`,
+      beCwd: beDir,
+    });
+    await assert.rejects(() => strictForeign.prepare(), /\[BLOCKED\] Port .* occupied by PID/);
+    await strictForeign.teardown();
+
+    // 2. Strict mode from branchA (same cwd) MUST reuse cleanly
+    const strictSame = new EnvOrchestrator({
+      envMode: "fullstack-local",
+      portPolicy: "strict",
+      feUrl: `http://127.0.0.1:${portA}`,
+      feCwd: branchA,
+      beUrl: `http://127.0.0.1:${bePort}`,
+      beCwd: beDir,
+    });
+    const sameMeta = await strictSame.prepare();
+    assert.equal(sameMeta.feUrl, `http://127.0.0.1:${portA}`);
+    await strictSame.teardown();
+
+    // 3. Ephemeral mode from branchB allocates isolated free ports cleanly without colliding with Branch A
+    const ephCmd = `node -e '${serverScript}'`;
+    const ephemeralOrch = new EnvOrchestrator({
+      envMode: "fullstack-local",
+      portPolicy: "ephemeral",
+      beUrl: `http://127.0.0.1:${bePort}`,
+      beCmd: ephCmd,
+      beCwd: beDir,
+      apps: [{ id: "advertiser", url: `http://127.0.0.1:${portA}`, cmd: ephCmd, cwd: branchB }],
+    });
+    try {
+      const ephMeta = await ephemeralOrch.prepare();
+      assert.notEqual(ephMeta.apps?.advertiser?.url, `http://127.0.0.1:${portA}`);
+      assert.notEqual(ephMeta.beUrl, `http://127.0.0.1:${bePort}`);
+      const liveRes = await fetch(ephMeta.apps!.advertiser.url);
+      assert.equal(liveRes.status, 200);
+    } finally {
+      await ephemeralOrch.teardown();
+    }
+  } finally {
+    try { branchAProc.kill("SIGKILL"); } catch {}
+    try { beProc.kill("SIGKILL"); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.6.0): Redesigned Console UI contains zero 'AI' branding and wires multi-app & port-policy controls", () => {
+  const pubDir = path.join(REPO_ROOT, "src", "console", "public");
+  for (const file of ["index.html", "app.js", "styles.css"]) {
+    const content = fs.readFileSync(path.join(pubDir, file), "utf-8");
+    assert.equal(/\bAI\b/.test(content), false, `Found forbidden 'AI' wording in Console UI file: ${file}`);
+  }
+  const html = fs.readFileSync(path.join(pubDir, "index.html"), "utf-8");
+  for (const id of ["verify-apps-chips", "run-port-policy", "apps-registry-list", "evidence-compare-select", "unsaved-bar"]) {
+    assert.ok(html.includes(`id="${id}"`), `Expected redesigned Console UI element #${id}`);
   }
 });

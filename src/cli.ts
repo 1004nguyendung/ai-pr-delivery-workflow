@@ -10,9 +10,20 @@ import { pathToFileURL } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import type { Browser, Page } from "playwright-core";
 
-import { defaultEvidenceRoot, expandHomePath, getActiveProfile, loadConfig } from "./console/config-store.js";
+import {
+  defaultEvidenceRoot,
+  expandHomePath,
+  getActiveProfile,
+  loadConfig,
+  resolveProfileApp,
+  resolveProfileApps,
+} from "./console/config-store.js";
 import { startConsoleServer } from "./console/server.js";
-import { EnvOrchestrator, type ValidatedEnvConfig } from "./env-orchestrator.js";
+import {
+  EnvOrchestrator,
+  type EnvAppInput,
+  type ValidatedEnvConfig,
+} from "./env-orchestrator.js";
 import {
   cleanupEvidenceDir,
   collectEvidenceArtifacts,
@@ -61,11 +72,16 @@ const CLI_OPTIONS = {
   "allow-5xx": { type: "boolean", default: false },
   "allow-failed-ac": { type: "boolean", default: false },
   "allow-zero-ac": { type: "boolean", default: false },
+  "allow-foreign-port": { type: "boolean", default: false },
   "skip-specs": { type: "boolean", default: false },
   resolve: { type: "boolean", default: false },
   "update-pr-body": { type: "boolean", default: false },
   cleanup: { type: "boolean", default: false },
   "env-mode": { type: "string" },
+  "port-policy": { type: "string" },
+  profile: { type: "string" },
+  apps: { type: "string" },
+  app: { type: "string", multiple: true },
   "ignore-origin": { type: "string" },
   ticket: { type: "string" },
   pr: { type: "string" },
@@ -115,11 +131,16 @@ type CliFlags = {
   "allow-5xx"?: boolean;
   "allow-failed-ac"?: boolean;
   "allow-zero-ac"?: boolean;
+  "allow-foreign-port"?: boolean;
   "skip-specs"?: boolean;
   resolve?: boolean;
   "update-pr-body"?: boolean;
   cleanup?: boolean;
   "env-mode"?: string;
+  "port-policy"?: string;
+  profile?: string;
+  apps?: string;
+  app?: string[];
   "ignore-origin"?: string;
   ticket?: string;
   pr?: string;
@@ -172,6 +193,8 @@ Usage:
   pr-delivery reply --thread-id <PRRT_...> --body "<text>" [--resolve] [--hostname <ghes-host>] [--json]
   pr-delivery verify <script.mjs> --env-mode <deployed|fe-local-be-dev|fullstack-local> \\
     [--url <domain> | --fe-url <http://localhost:PORT> --be-url <BE_URL>] \\
+    [--apps <advertiser,publisher,admin> [--profile <id>]] [--app <id>=<url> ...] \\
+    [--port-policy <strict|ephemeral|replace>] [--allow-foreign-port] \\
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
     [--storage-state <site.auth.json>] [--ignore-origin <csv-origins>] \\
     [--require-api-calls] [--allow-5xx] [--allow-failed-ac] [--allow-zero-ac] [--auto-log-task <ref>] [--out-dir <dir>] [--headed]
@@ -187,9 +210,21 @@ Usage:
   pr-delivery console [--port 4310]`);
 }
 
-async function emitFailureAutoLog(flags: CliFlags, mode: string, note: string): Promise<void> {
+async function emitAutoLog(
+  flags: CliFlags,
+  mode: string,
+  status: "PASS" | "FAIL",
+  note: string,
+  elapsedMs?: number
+): Promise<void> {
   const taskRef = String(flags["auto-log-task"] || process.env.PR_DELIVERY_AUTO_LOG_TASK || "").trim();
   if (!taskRef) return;
+  const computedMin =
+    flags["duration-min"] !== undefined
+      ? Number(flags["duration-min"])
+      : elapsedMs !== undefined
+        ? Math.max(0.1, Math.round((elapsedMs / 60000) * 10) / 10)
+        : 0;
   try {
     await appendUsageLog(
       {
@@ -197,16 +232,20 @@ async function emitFailureAutoLog(flags: CliFlags, mode: string, note: string): 
         type: flags.type || "FULLSTACK",
         mode,
         baselineMin: Number(flags["baseline-min"] ?? 0),
-        durationMin: Number(flags["duration-min"] ?? 0),
+        durationMin: computedMin,
         stepsAuto: Number(flags["steps-auto"] ?? 9),
-        status: "FAIL",
+        status,
         note,
       },
       flags["log-file"] ? expandHomePath(flags["log-file"]) : defaultUsageLogPath()
     );
   } catch (err) {
-    console.error(`[WARN] Failed to auto-log failure: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`[WARN] Failed to auto-log ${status}: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+async function emitFailureAutoLog(flags: CliFlags, mode: string, note: string, elapsedMs?: number): Promise<void> {
+  return emitAutoLog(flags, mode, "FAIL", note, elapsedMs);
 }
 
 async function cmdTicket(positional: string[], flags: CliFlags): Promise<void> {
@@ -239,6 +278,13 @@ async function cmdTicket(positional: string[], flags: CliFlags): Promise<void> {
       console.log(`[PHASE] Downloading ${ticket.attachments.length} attachment(s) -> ${attachmentsDir}`);
     }
     ticket.attachments = await downloadBacklogAttachments(target, apiKey, ticket.attachments, attachmentsDir);
+    if (!flags.json) {
+      for (const att of ticket.attachments) {
+        if (att.skippedReason) {
+          console.log(`[WARN] Skipped attachment '${att.name}': ${att.skippedReason}`);
+        }
+      }
+    }
   }
   if (flags.json) {
     console.log(JSON.stringify(ticket, null, 2));
@@ -402,7 +448,9 @@ async function cmdOpenSpec(positional: string[], flags: CliFlags): Promise<void>
         ? `[OK] OpenSpec already initialized at ${res.openspecDir}`
         : `[OK] Initialized local-only OpenSpec at ${res.openspecDir} (--tools none)`
     );
-    if (res.excludePath) {
+    if (res.excludeSkippedTracked) {
+      console.log("[OK] 'openspec/' is already tracked by Git; skipped .git/info/exclude so team changes stay visible.");
+    } else if (res.excludePath) {
       console.log(
         res.excludeAdded
           ? `[OK] Added 'openspec/' to ${res.excludePath} (invisible to team, .gitignore untouched)`
@@ -631,6 +679,20 @@ function parseCsvOrigins(raw: string | undefined): string[] {
     .filter(Boolean);
 }
 
+function parseAppSpecs(rawSpecs: string[] | undefined): EnvAppInput[] {
+  const out: EnvAppInput[] = [];
+  for (const item of rawSpecs || []) {
+    const idx = item.indexOf("=");
+    if (idx <= 0 || idx === item.length - 1) {
+      throw new Error(`Invalid --app '${item}'. Expected '<appId>=<http(s)://url>' (e.g. --app admin=http://localhost:5175).`);
+    }
+    const id = item.slice(0, idx).trim().toLowerCase();
+    const url = item.slice(idx + 1).trim();
+    out.push({ id, url });
+  }
+  return out;
+}
+
 async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   const scriptPath = positional[0] ? expandHomePath(positional[0]) : "";
   if (!scriptPath) throw new Error("Usage: pr-delivery verify <script.mjs> --env-mode <mode> ...");
@@ -640,31 +702,111 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   const envMode = flags["env-mode"];
   if (!envMode) throw new Error("--env-mode is required (deployed | fe-local-be-dev | fullstack-local).");
 
+  let cfg: ReturnType<typeof loadConfig> | null = null;
+  try {
+    cfg = loadConfig();
+  } catch {
+    cfg = null;
+  }
+  const activeProfile = cfg
+    ? (flags.profile ? cfg.profiles.find((p) => p.id === flags.profile) : null) || getActiveProfile(cfg)
+    : null;
+
+  const explicitAppSpecs = parseAppSpecs(flags.app);
+  const requestedAppIds = parseCsvOrigins(flags.apps).map((s) => s.toLowerCase());
+  const resolvedAppInputs: EnvAppInput[] = [];
+
+  if (requestedAppIds.length > 0) {
+    if (!activeProfile) {
+      throw new Error("--apps requires a configured workspace profile in ~/.pr-delivery-config.json.");
+    }
+    for (const appId of requestedAppIds) {
+      const appCfg = resolveProfileApp(activeProfile, appId);
+      if (!appCfg.url) {
+        throw new Error(
+          `[BLOCKED] App '${appCfg.id}' in workspace '${activeProfile.name}' has no URL configured. Set its URL in Apps & Environments.`
+        );
+      }
+      resolvedAppInputs.push({
+        id: appCfg.id,
+        url: appCfg.url,
+        healthUrl: appCfg.healthUrl || undefined,
+        cmd: appCfg.cmd || undefined,
+        cwd: appCfg.cwd || undefined,
+        storageState: appCfg.storageState || undefined,
+      });
+    }
+  } else if (explicitAppSpecs.length > 0) {
+    for (const spec of explicitAppSpecs) {
+      const profileMatch = activeProfile
+        ? resolveProfileApps(activeProfile).find((a) => a.id.toLowerCase() === spec.id)
+        : undefined;
+      resolvedAppInputs.push({
+        id: spec.id,
+        url: spec.url,
+        healthUrl: profileMatch?.healthUrl || undefined,
+        cmd: profileMatch?.cmd || undefined,
+        cwd: profileMatch?.cwd || undefined,
+        storageState: profileMatch?.storageState || undefined,
+      });
+    }
+  }
+
+  const effectiveBeUrl = flags["be-url"] || (requestedAppIds.length > 0 ? activeProfile?.beUrl : undefined);
+  const effectiveBeHealthUrl = flags["be-health-url"] || (requestedAppIds.length > 0 ? activeProfile?.beHealthUrl : undefined);
+  const effectiveBeCmd = flags["be-cmd"] || (requestedAppIds.length > 0 ? activeProfile?.beCmd : undefined);
+  const effectiveBeCwd = flags["be-cwd"]
+    ? expandHomePath(flags["be-cwd"])
+    : requestedAppIds.length > 0
+      ? activeProfile?.beCwd || undefined
+      : undefined;
+
   const orchestrator = new EnvOrchestrator({
     envMode,
     feUrl: flags["fe-url"] || flags.url,
-    beUrl: flags["be-url"],
+    beUrl: effectiveBeUrl,
     feHealthUrl: flags["fe-health-url"],
-    beHealthUrl: flags["be-health-url"],
+    beHealthUrl: effectiveBeHealthUrl,
     feCmd: flags["fe-cmd"],
     feCwd: flags["fe-cwd"] ? expandHomePath(flags["fe-cwd"]) : undefined,
-    beCmd: flags["be-cmd"],
-    beCwd: flags["be-cwd"] ? expandHomePath(flags["be-cwd"]) : undefined,
+    beCmd: effectiveBeCmd,
+    beCwd: effectiveBeCwd,
+    ...(resolvedAppInputs.length > 0 ? { apps: resolvedAppInputs } : {}),
+    portPolicy: flags["port-policy"] || (requestedAppIds.length > 0 ? activeProfile?.portPolicy : undefined) || "strict",
+    allowForeignPort: Boolean(flags["allow-foreign-port"]),
   });
 
-  let evidenceRoot = defaultEvidenceRoot();
+  const evidenceRoot = cfg?.evidenceRoot || defaultEvidenceRoot();
   let profileIgnoreOrigins: string[] = [];
-  try {
-    const cfg = loadConfig();
-    if (cfg.evidenceRoot) evidenceRoot = cfg.evidenceRoot;
-    profileIgnoreOrigins = parseCsvOrigins(getActiveProfile(cfg)?.ignoreOrigins);
-  } catch {
-    // Fall back to defaultEvidenceRoot if config cannot be read
+  const tryOrigin = (u: string | undefined): string => {
+    try {
+      return u ? new URL(u).origin : "";
+    } catch {
+      return "";
+    }
+  };
+  const targetOrigins = new Set(
+    [
+      ...(orchestrator.validated.feOrigins || []),
+      tryOrigin(orchestrator.validated.feUrl),
+      tryOrigin(orchestrator.validated.beUrl),
+    ].filter(Boolean)
+  );
+  if (activeProfile) {
+    const profileOrigins = [
+      ...resolveProfileApps(activeProfile).map((a) => tryOrigin(a.url)),
+      tryOrigin(activeProfile.feUrl),
+      tryOrigin(activeProfile.beUrl),
+    ].filter(Boolean);
+    if (requestedAppIds.length > 0 || profileOrigins.some((o) => targetOrigins.has(o))) {
+      profileIgnoreOrigins = parseCsvOrigins(activeProfile.ignoreOrigins);
+    }
   }
 
   const outDir = flags["out-dir"] ? expandHomePath(flags["out-dir"]) : path.join(evidenceRoot, `cli-${Date.now()}`);
   const ignoreOrigins = [...new Set([...profileIgnoreOrigins, ...parseCsvOrigins(flags["ignore-origin"])])];
-  const storageState = expandHomePath(flags["storage-state"]);
+  const primaryAppState = resolvedAppInputs[0]?.storageState;
+  const storageState = expandHomePath(flags["storage-state"] || primaryAppState);
   if (storageState && !fs.existsSync(storageState)) {
     throw new Error(`Storage state not found: ${storageState}. Run 'pr-delivery auth-save' first.`);
   }
@@ -698,6 +840,7 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   process.on("SIGINT", handleSignal);
   process.on("SIGTERM", handleSignal);
 
+  const verifyStartedAtMs = Date.now();
   try {
     console.log(`[PHASE] Checking real target environment (${envMode})`);
     const envMeta = await orchestrator.prepare();
@@ -730,6 +873,13 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
         requireCaptures: !flags["allow-zero-ac"],
         ignoreOrigins,
       });
+      await emitAutoLog(
+        flags,
+        `verify:${envMode}`,
+        "PASS",
+        `Verified ${result.captures.length} AC(s), ${result.networkAudit?.totalApiCalls ?? 0} API call(s)`,
+        Date.now() - verifyStartedAtMs
+      );
       console.log("[PASS] Real-environment visual verification completed!");
       console.log("  Video:", result.videoPath);
       console.log("  Network Proof:", result.networkProofPath, `(${result.networkAudit?.totalApiCalls ?? 0} API calls)`);
@@ -738,7 +888,12 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
       if (!finalized) {
         await driver.flushOnError(context);
       }
-      await emitFailureAutoLog(flags, `verify:${envMode}`, err instanceof Error ? err.message : String(err));
+      await emitFailureAutoLog(
+        flags,
+        `verify:${envMode}`,
+        err instanceof Error ? err.message : String(err),
+        Date.now() - verifyStartedAtMs
+      );
       throw err;
     } finally {
       activeBrowser = null;

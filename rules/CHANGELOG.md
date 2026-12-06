@@ -12,6 +12,20 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.0` — 2026-12-06 (Multi-App Workspaces, Port Ownership Guard & Ephemeral Isolation, Pro Console Redesign & Full CLI/Console Parity)
+- **Multi-App Architecture (`advertiser` + `publisher` + `admin` + `backend`) & Port Conflict Protection:**
+  - `src/console/config-store.ts`: Added `FrontendAppConfig` (`apps[]`) registry and `portPolicy` (`strict` | `ephemeral` | `replace`) per workspace profile with full backward compatibility and strict **Wrong-App Guard** (`resolveProfileApp()` never silently falls back to another app's port).
+  - `src/env-orchestrator.ts`: Added POSIX `inspectPortOwner()` (`lsof` + `cwd` verification) + `allocateFreePort()` + multi-app `prepare()` & multi-origin `auditNetworkOrigin(feOrigins[])`:
+    - `strict` (default): hard-blocks with PID + foreign `cwd` if another branch/sub-agent occupies the target port.
+    - `ephemeral`: allocates isolated OS free ports (`PORT`, `STRICT_PORT=true`, rewritten `VITE_API_URL`/`NEXT_PUBLIC_API_URL`/`VERIFY_BACKEND_URL`) so parallel sub-agents never collide.
+    - `replace`: explicitly stops foreign port owner before spawning.
+  - `src/visual-driver.ts` & `src/cli.ts`: Added `driver.switchApp(appId)` to switch portal URL + per-app `storageState` cookies/localStorage within 1 continuous video recording; added `--apps`, `--app id=url`, `--port-policy`, `--allow-foreign-port`, `--profile`.
+- **Console UI/UX Overhaul (Zero "AI" Branding) & Full CLI Parity:**
+  - Redesigned `src/console/public/{index.html,styles.css,app.js}` into a clean dark zinc developer control plane (sidebar navigation, live per-app + backend service health rail, multi-app target chips, syntax-colored live terminal output, dedicated `Apps & Env` multi-app registry with `Advertiser`/`Publisher`/`Admin` presets, floating unsaved-changes bar, `Before / After` comparison board, PR Review Thread Reply/Resolve, Backlog Comment/Attachments, Upload `Max MB`/`Headed`, manual `+ Record Run` via `POST /api/logs` + `Copy KPI Summary`).
+  - Added separate `feTestCmd`/`beTestCmd` + per-app `testCmd` and automatic test runner detection (`detectProjectTestCommand()` for Yarn/pnpm/npm/Bun, Gradle, Maven, Go, Cargo, pytest, Makefile).
+- **Precision Hardening (`P2`) & Cross-Platform:**
+  - Filtered static FE asset fetches (`/locales/*.json`, `/@vite/*`, `.svg`/`.css`/`.js`) from `--require-api-calls`; scoped active-profile `ignoreOrigins` to matching target origins; auto-logged elapsed duration on both `PASS`/`FAIL` in `verify --auto-log-task`; skipped `.git/info/exclude` when `openspec/` is already tracked by Git; resolved latest decisive PR review state per reviewer; expanded secret regexes (`GITHUB_TOKEN`, `AUTH_TOKEN`, `DB_PASSWORD`, etc.); added explicit `skippedReason` for >20MB Backlog attachments; added Windows `install.ps1` and expanded test suite to **36 passing tests**.
+
 ### `v2.5.3` — 2026-12-06 (Critical Hardening: Safe `--cleanup`, GitHub `.webm` Guard, Non-TTY `auth-save` Protection, Graceful Job Teardown & Untracked Secret Hygiene)
 - **Data Safety & Upload Reliability:**
   - `src/evidence-uploader.ts` & `src/cli.ts`: Added `evaluateUploadCleanupSafety()` so `--cleanup` refuses to delete local evidence if any screenshot/video was skipped or unbacked across all upload targets (zero silent media loss); added `filterGitHubUploadableFiles()` so `.webm` videos on machines without system `ffmpeg` are cleanly skipped on GitHub PR upload instead of crashing the entire upload job.

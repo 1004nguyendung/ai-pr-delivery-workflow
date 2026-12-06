@@ -21,6 +21,7 @@ export interface TicketAttachment {
   name: string;
   size: number;
   localPath?: string;
+  skippedReason?: string;
 }
 
 export interface TicketChildIssue {
@@ -484,7 +485,10 @@ export async function downloadBacklogAttachments(
 
   for (const att of attachments) {
     if (att.size > MAX_ATTACHMENT_BYTES) {
-      results.push({ ...att });
+      results.push({
+        ...att,
+        skippedReason: `exceeds ${(MAX_ATTACHMENT_BYTES / (1024 * 1024)).toFixed(0)}MB download cap`,
+      });
       continue;
     }
     const apiPath = `/api/v2/issues/${encodeURIComponent(target.issueKey)}/attachments/${encodeURIComponent(String(att.id))}`;
@@ -542,7 +546,13 @@ export function formatTicketMarkdown(ticket: Partial<NormalizedTicket> & { issue
   if (ticket.attachments?.length) {
     lines.push(
       `- **Attachments (${ticket.attachments.length}):** ${ticket.attachments
-        .map((a) => (a.localPath ? `${a.name} (${a.size}B -> ${a.localPath})` : `${a.name} (${a.size}B)`))
+        .map((a) =>
+          a.localPath
+            ? `${a.name} (${a.size}B -> ${a.localPath})`
+            : a.skippedReason
+              ? `${a.name} (${a.size}B — skipped: ${a.skippedReason})`
+              : `${a.name} (${a.size}B)`
+        )
         .join(", ")}`
     );
   }

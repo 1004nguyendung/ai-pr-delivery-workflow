@@ -11,13 +11,14 @@ import { fileURLToPath } from "node:url";
 import { probeHttp } from "../env-orchestrator.js";
 import { cleanupEvidenceDir } from "../evidence-uploader.js";
 import { listOpenSpecChanges } from "../openspec-bridge.js";
-import { parseUsageLog } from "../usage-log.js";
+import { appendUsageLog, parseUsageLog } from "../usage-log.js";
 import {
   defaultConfigPath,
   expandHomePath,
   getActiveProfile,
   loadConfig,
   redactConfigForClient,
+  resolveProfileApps,
   resolveProfileProjectDir,
   saveConfig,
   type DeliveryConfig,
@@ -128,11 +129,14 @@ export function listEvidenceRuns(evidenceRoot: string) {
         meta = null;
       }
     }
+    const metaObj = meta as { videoFile?: string } | null;
     const video = files.includes("demo.mp4")
       ? "demo.mp4"
       : files.includes("demo.webm")
         ? "demo.webm"
-        : null;
+        : metaObj?.videoFile && files.includes(metaObj.videoFile)
+          ? metaObj.videoFile
+          : null;
     return {
       runId,
       updatedAt,
@@ -203,16 +207,37 @@ export function createConsoleServer({
         }>(req);
         const cfg = loadConfig(configPath);
         const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
-        const feUrl = body.feHealthUrl || profile.feHealthUrl || body.feUrl || profile.feUrl;
+        const configuredApps = resolveProfileApps(profile);
+        const feUrl =
+          body.feHealthUrl ||
+          body.feUrl ||
+          configuredApps[0]?.healthUrl ||
+          configuredApps[0]?.url ||
+          profile.feHealthUrl ||
+          profile.feUrl;
         const beUrl = body.beHealthUrl || profile.beHealthUrl || body.beUrl || profile.beUrl;
-        const [fe, be] = await Promise.all([
-          feUrl ? probeHttp(feUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
+
+        const [be, ...appProbes] = await Promise.all([
           beUrl ? probeHttp(beUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
+          ...configuredApps.map(async (app) => {
+            const target = app.healthUrl || app.url;
+            const probe = target
+              ? await probeHttp(target, 3500)
+              : { ok: false, status: 0, error: "Not set" };
+            return { id: app.id, name: app.name, url: target, ...probe };
+          }),
         ]);
+        const fe = appProbes[0]
+          ? { url: appProbes[0].url, ok: appProbes[0].ok, status: appProbes[0].status, error: appProbes[0].error }
+          : feUrl
+            ? { url: feUrl, ...(await probeHttp(feUrl, 3500)) }
+            : { url: "", ok: false, status: 0, error: "Not set" };
+
         return sendJson(res, 200, {
           checkedAt: new Date().toISOString(),
-          fe: { url: feUrl, ...fe },
+          fe,
           be: { url: beUrl, ...be },
+          apps: appProbes,
         });
       }
 
@@ -221,13 +246,7 @@ export function createConsoleServer({
         const profile = getActiveProfile(cfg);
         const explicit = expandHomePath(url.searchParams.get("project") || "");
         const layer = (url.searchParams.get("layer") || "").toLowerCase();
-        const layerDir =
-          layer === "be" && profile.beCwd && fs.existsSync(profile.beCwd)
-            ? profile.beCwd
-            : layer === "fe" && profile.feCwd && fs.existsSync(profile.feCwd)
-              ? profile.feCwd
-              : "";
-        const projectDir = explicit || layerDir || resolveProfileProjectDir(profile, repoRoot);
+        const projectDir = explicit || resolveProfileProjectDir(profile, repoRoot, layer);
         const info = listOpenSpecChanges(projectDir);
         return sendJson(res, 200, {
           ...info,
@@ -365,6 +384,33 @@ export function createConsoleServer({
           summary: parsed.summary,
         });
       }
+      if (req.method === "POST" && pathname === "/api/logs") {
+        const body = await readJsonBody<{
+          task?: string;
+          type?: string;
+          mode?: string;
+          baselineMin?: number;
+          durationMin?: number;
+          stepsAuto?: number;
+          status?: string;
+          note?: string;
+        }>(req);
+        const cfg = loadConfig(configPath);
+        const resLog = await appendUsageLog(
+          {
+            task: String(body.task || "").trim(),
+            type: String(body.type || "FULLSTACK").trim(),
+            mode: String(body.mode || "full").trim(),
+            baselineMin: Number(body.baselineMin ?? 0),
+            durationMin: Number(body.durationMin ?? 0),
+            stepsAuto: Number(body.stepsAuto ?? 9),
+            status: String(body.status || "PASS").trim(),
+            note: String(body.note || "").trim(),
+          },
+          cfg.usageLogFile
+        );
+        return sendJson(res, 201, resLog);
+      }
 
       if (req.method === "GET") {
         const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
@@ -435,7 +481,7 @@ export function startConsoleServer(port = 4310): Server {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   server.listen(port, "127.0.0.1", () => {
-    console.log(`[OK] AI PR Delivery Local Control Console running at http://127.0.0.1:${port}`);
+    console.log(`[OK] PR Delivery Control Console running at http://127.0.0.1:${port}`);
     console.log(`[INFO] Local-only bind (127.0.0.1). Config stored outside Git at: ${defaultConfigPath()}`);
   });
   return server;

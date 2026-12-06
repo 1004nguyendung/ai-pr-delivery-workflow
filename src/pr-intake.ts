@@ -329,11 +329,20 @@ export function evaluatePrGates(prData: GraphqlPrPayload): PrGateReport {
 
   const { failures: ciFailures, pending: ciPending } = extractCiStatuses(prData);
   const { unresolved: unresolvedThreads, resolvedCount } = extractReviewThreads(prData);
-  const changeRequestReviews: ChangeRequestReview[] = (prData?.reviews?.nodes || [])
-    .filter((r) => String(r?.state || "").toUpperCase() === "CHANGES_REQUESTED" && String(r?.body || "").trim())
-    .map((r) => ({
-      author: r?.author?.login || "unknown",
-      excerpt: String(r?.body || "").trim().replace(/\s+/g, " ").slice(0, 180),
+  const latestReviewByAuthor = new Map<string, { state: string; body: string }>();
+  for (const r of prData?.reviews?.nodes || []) {
+    const author = r?.author?.login || "unknown";
+    const rState = String(r?.state || "").toUpperCase();
+    const rBody = String(r?.body || "").trim();
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(rState)) {
+      latestReviewByAuthor.set(author, { state: rState, body: rBody });
+    }
+  }
+  const changeRequestReviews: ChangeRequestReview[] = [...latestReviewByAuthor.entries()]
+    .filter(([, rv]) => rv.state === "CHANGES_REQUESTED" && Boolean(rv.body))
+    .map(([author, rv]) => ({
+      author,
+      excerpt: rv.body.replace(/\s+/g, " ").slice(0, 180),
     }));
 
   const warnings: PrGateWarning[] = [];
