@@ -38,11 +38,26 @@ if (-not (Test-Path (Join-Path $SkillSrc "SKILL.md"))) {
   exit 1
 }
 
+function Remove-LinkSafely([string]$TargetPath) {
+  $item = Get-Item $TargetPath -Force
+  if ($item.LinkType) {
+    # Never use Remove-Item -Recurse on a Directory Junction in Windows PowerShell 5.1
+    # because it can traverse and delete target repository files.
+    if ($item.PSIsContainer) {
+      [System.IO.Directory]::Delete($TargetPath, $false)
+    } else {
+      [System.IO.File]::Delete($TargetPath)
+    }
+  } else {
+    Remove-Item $TargetPath -Force -Recurse
+  }
+}
+
 function Backup-IfRealPath([string]$TargetPath, [string]$Timestamp) {
   if (-not (Test-Path $TargetPath)) { return }
   $item = Get-Item $TargetPath -Force
   if ($item.LinkType) {
-    Remove-Item $TargetPath -Force -Recurse
+    Remove-LinkSafely $TargetPath
   } else {
     $backup = "$TargetPath.bak.$Timestamp"
     Move-Item $TargetPath $backup
@@ -139,14 +154,29 @@ function Do-Check {
 
 function Do-Uninstall {
   foreach ($entry in ($SkillTargets + $RuleTargets)) {
-    if (Test-Path $entry.Path) {
-      Remove-Item $entry.Path -Force -Recurse
-      Write-Host "[OK] Removed $($entry.Label): $($entry.Path)"
+    if (-not (Test-Path $entry.Path)) { continue }
+    $item = Get-Item $entry.Path -Force
+    if ($item.LinkType) {
+      $targets = @($item.Target)
+      $pointsHere = $targets | Where-Object { $_ -and ($_ -like "$RepoDir*") }
+      if ($pointsHere) {
+        Remove-LinkSafely $entry.Path
+        Write-Host "[OK] Removed link for $($entry.Label): $($entry.Path)"
+      } else {
+        Write-Host "[SKIP] $($entry.Path) does not point to this repo; leaving untouched."
+      }
+    } else {
+      Write-Host "[SKIP] $($entry.Path) is not a managed link; leaving untouched."
     }
   }
   if (Test-Path $CliShim) {
-    Remove-Item $CliShim -Force
-    Write-Host "[OK] Removed Windows CLI shim: $CliShim"
+    $shimRaw = Get-Content -Path $CliShim -Raw -ErrorAction SilentlyContinue
+    if ($shimRaw -and $shimRaw.Contains($BinSrc)) {
+      Remove-Item $CliShim -Force
+      Write-Host "[OK] Removed Windows CLI shim: $CliShim"
+    } else {
+      Write-Host "[SKIP] $CliShim does not reference this repo; leaving untouched."
+    }
   }
 }
 

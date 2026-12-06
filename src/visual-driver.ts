@@ -51,10 +51,26 @@ export function loadRemappedStorageState(
   } catch (err) {
     throw new Error(`Invalid storage state JSON (${absPath}): ${(err as Error).message}`);
   }
-  const cookies = Array.isArray(raw.cookies) ? [...raw.cookies] : [];
+  const rawCookies = Array.isArray(raw.cookies) ? raw.cookies : [];
   const rawOrigins = Array.isArray(raw.origins) ? raw.origins : [];
 
   const targetIsLocal = Boolean(targetOrigin) && isLocalUrl(targetOrigin);
+  const targetHost = (() => {
+    try {
+      return targetOrigin ? new URL(targetOrigin).hostname.toLowerCase() : "";
+    } catch {
+      return "";
+    }
+  })();
+  const LOOPBACK_COOKIE_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+  const cookies = rawCookies.map((c) => {
+    if (!targetIsLocal || !targetHost || !c.domain) return { ...c };
+    const cleanDomain = String(c.domain).replace(/^\./, "").toLowerCase();
+    if (LOOPBACK_COOKIE_HOSTS.has(cleanDomain) && cleanDomain !== targetHost) {
+      return { ...c, domain: targetHost };
+    }
+    return { ...c };
+  });
   const origPort = originalOrigin ? effectivePort(originalOrigin) : "";
 
   const origins = rawOrigins.map((entry) => {
@@ -456,10 +472,35 @@ export class VisualVerifyDriver {
       );
     }
     const targetUrl = routePath ? new URL(routePath, app.url).toString() : app.url;
+    const prevApp = this.currentAppId ? this.envMeta?.apps?.[this.currentAppId] : null;
     const isSwitchingPortal = this.currentAppId !== cleanId;
 
     if (isSwitchingPortal) {
       await this.page.context().clearCookies();
+      // If two apps share the exact same origin (e.g. path-routed deployed portals),
+      // clear current origin localStorage & seed markers so prior portal tokens cannot leak.
+      if (prevApp && prevApp.origin === app.origin) {
+        try {
+          await this.page.evaluate(() => {
+            try {
+              window.localStorage.clear();
+              for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+                const key = window.sessionStorage.key(i);
+                if (key && key.startsWith("__pr_delivery_ls_seeded_")) {
+                  window.sessionStorage.removeItem(key);
+                }
+              }
+            } catch {
+              // ignore about:blank / restricted storage
+            }
+          });
+          for (const k of [...this.injectedOriginStorage]) {
+            if (k.startsWith(`${app.origin}|`)) this.injectedOriginStorage.delete(k);
+          }
+        } catch {
+          // ignore if page hasn't navigated yet
+        }
+      }
     }
 
     if (app.storageState) {

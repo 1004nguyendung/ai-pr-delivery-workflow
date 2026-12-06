@@ -259,43 +259,77 @@ export function allocateFreePort(host = "127.0.0.1"): Promise<number> {
   });
 }
 
-export function inspectPortOwner(port: number): PortOwnerInfo | null {
-  if (!Number.isInteger(port) || port <= 0 || process.platform === "win32") return null;
+export function inspectPortOwners(port: number): PortOwnerInfo[] {
+  if (!Number.isInteger(port) || port <= 0) return [];
+  if (process.platform === "win32") {
+    try {
+      const raw = execFileSync("netstat", ["-ano", "-p", "tcp"], {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 3000,
+      });
+      const pids = new Set<number>();
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("TCP")) continue;
+        const parts = trimmed.split(/\s+/);
+        if (parts.length < 5) continue;
+        const localAddr = parts[1];
+        const state = parts[3].toUpperCase();
+        const pid = Number(parts[4]);
+        if (state === "LISTENING" && localAddr.endsWith(`:${port}`) && Number.isInteger(pid) && pid > 0) {
+          pids.add(pid);
+        }
+      }
+      return [...pids].map((pid) => ({ pid, cwd: null }));
+    } catch {
+      return [];
+    }
+  }
   try {
     const raw = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fp"], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
     });
-    const pidLine = raw
-      .split(/\r?\n/)
-      .find((l) => l.startsWith("p") && /^\d+$/.test(l.slice(1)));
-    if (!pidLine) return null;
-    const pid = Number(pidLine.slice(1));
-    let cwd: string | null = null;
-    if (process.platform === "linux") {
-      try {
-        cwd = canonicalPathSafe(fs.readlinkSync(`/proc/${pid}/cwd`));
-      } catch {
-        cwd = null;
+    const pids = [
+      ...new Set(
+        raw
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("p") && /^\d+$/.test(l.slice(1)))
+          .map((l) => Number(l.slice(1)))
+      ),
+    ];
+    return pids.map((pid) => {
+      let cwd: string | null = null;
+      if (process.platform === "linux") {
+        try {
+          cwd = canonicalPathSafe(fs.readlinkSync(`/proc/${pid}/cwd`));
+        } catch {
+          cwd = null;
+        }
+      } else {
+        try {
+          const cwdRaw = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
+            encoding: "utf-8",
+            stdio: ["ignore", "pipe", "ignore"],
+            timeout: 3000,
+          });
+          const nLine = cwdRaw.split(/\r?\n/).find((l) => l.startsWith("n"));
+          if (nLine && nLine.length > 1) cwd = canonicalPathSafe(nLine.slice(1));
+        } catch {
+          cwd = null;
+        }
       }
-    } else {
-      try {
-        const cwdRaw = execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
-          encoding: "utf-8",
-          stdio: ["ignore", "pipe", "ignore"],
-          timeout: 3000,
-        });
-        const nLine = cwdRaw.split(/\r?\n/).find((l) => l.startsWith("n"));
-        if (nLine && nLine.length > 1) cwd = canonicalPathSafe(nLine.slice(1));
-      } catch {
-        cwd = null;
-      }
-    }
-    return { pid, cwd };
+      return { pid, cwd };
+    });
   } catch {
-    return null;
+    return [];
   }
+}
+
+export function inspectPortOwner(port: number): PortOwnerInfo | null {
+  return inspectPortOwners(port)[0] ?? null;
 }
 
 export function isPidInProcessGroup(pid: number, pgid: number): boolean {
@@ -645,55 +679,76 @@ export class EnvOrchestrator {
       return { url: nextUrl, healthUrl: nextHealth };
     }
 
-    const reclaimOccupiedPort = async (owner: PortOwnerInfo, port: number): Promise<void> => {
-      console.log(
-        `[ENV] Replacing foreign process on port ${port} (pid ${owner.pid}, cwd '${owner.cwd || "unknown"}') for ${label}`
-      );
-      try {
-        process.kill(owner.pid, "SIGTERM");
-      } catch {
-        // already exited
-      }
+    const reclaimOccupiedPort = async (owners: PortOwnerInfo[], port: number): Promise<void> => {
+      const desc = owners.map((o) => `pid ${o.pid} (${o.cwd || "unknown"})`).join(", ");
+      console.log(`[ENV] Replacing foreign process(es) on port ${port}: ${desc} for ${label}`);
+      const terminateList = (targets: PortOwnerInfo[], force: boolean): void => {
+        for (const o of targets) {
+          try {
+            if (process.platform === "win32") {
+              execFileSync("taskkill", ["/PID", String(o.pid), "/T", ...(force ? ["/F"] : [])], {
+                stdio: "ignore",
+                timeout: 3000,
+              });
+            } else {
+              process.kill(o.pid, force ? "SIGKILL" : "SIGTERM");
+            }
+          } catch {
+            // already exited
+          }
+        }
+      };
+      terminateList(owners, false);
       const releaseDeadline = Date.now() + 2500;
       while (Date.now() < releaseDeadline) {
-        if (!inspectPortOwner(port)) break;
+        if (inspectPortOwners(port).length === 0) break;
         await new Promise((r) => setTimeout(r, 120));
       }
-      if (inspectPortOwner(port)) {
-        try {
-          process.kill(owner.pid, "SIGKILL");
-        } catch {
-          // ignore
+      const remaining = inspectPortOwners(port);
+      if (remaining.length > 0) {
+        terminateList(remaining, true);
+        const killDeadline = Date.now() + 1000;
+        while (Date.now() < killDeadline) {
+          if (inspectPortOwners(port).length === 0) break;
+          await new Promise((r) => setTimeout(r, 100));
         }
-        await new Promise((r) => setTimeout(r, 200));
+      }
+      const stubborn = inspectPortOwners(port);
+      if (stubborn.length > 0) {
+        throw new Error(
+          `[BLOCKED] Failed to reclaim port ${port} for ${label} (still held by PID ${stubborn.map((s) => s.pid).join(", ")}). Stop it manually or use --port-policy ephemeral.`
+        );
       }
     };
 
     const expectedPort = extractUrlPort(healthUrl) || extractUrlPort(targetUrl);
     const probe = await probeHttp(healthUrl, 2000);
-    const owner = expectedPort ? inspectPortOwner(expectedPort) : null;
+    const owners = expectedPort ? inspectPortOwners(expectedPort) : [];
+    const owner = owners[0] ?? null;
     if (probe.ok) {
-      if (owner && expectedPort && cwd && !isCwdMatchingTarget(owner.cwd, cwd)) {
+      const foreignOwners = cwd ? owners.filter((o) => !isCwdMatchingTarget(o.cwd, cwd)) : [];
+      if (foreignOwners.length > 0 && expectedPort) {
         if (portPolicy === "replace") {
-          await reclaimOccupiedPort(owner, expectedPort);
+          await reclaimOccupiedPort(owners, expectedPort);
         } else if (!allowForeignPort) {
+          const f = foreignOwners[0];
           throw new Error(
-            `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${owner.pid} running from '${owner.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}'). Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.`
+            `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${f.pid} running from '${f.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}'). Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.`
           );
         } else {
-          console.log(`[ENV OK] ${label} ready: ${healthUrl} (foreign pid ${owner.pid} allowed via --allow-foreign-port)`);
+          console.log(`[ENV OK] ${label} ready: ${healthUrl} (foreign pid ${foreignOwners[0].pid} allowed via --allow-foreign-port)`);
           return { url: targetUrl, healthUrl };
         }
       } else {
         console.log(`[ENV OK] ${label} ready: ${healthUrl}${owner ? ` (pid ${owner.pid} verified)` : ""}`);
         return { url: targetUrl, healthUrl };
       }
-    } else if (owner && expectedPort) {
+    } else if (owners.length > 0 && expectedPort) {
       if (portPolicy === "replace") {
-        await reclaimOccupiedPort(owner, expectedPort);
+        await reclaimOccupiedPort(owners, expectedPort);
       } else if (!allowForeignPort) {
         throw new Error(
-          `[BLOCKED] Port ${expectedPort} for ${label} is already occupied by PID ${owner.pid} running from '${owner.cwd || "unknown"}' and health probe failed (${probe.error || `HTTP ${probe.status}`}). Stop that process, use --port-policy ephemeral, or --port-policy replace.`
+          `[BLOCKED] Port ${expectedPort} for ${label} is already occupied by PID ${owner!.pid} running from '${owner!.cwd || "unknown"}' and health probe failed (${probe.error || `HTTP ${probe.status}`}). Stop that process, use --port-policy ephemeral, or --port-policy replace.`
         );
       }
     }
@@ -722,10 +777,13 @@ export class EnvOrchestrator {
       getOutputTail: entry?.getTail,
     });
     if (expectedPort && child.pid && process.platform !== "win32") {
-      const postOwner = inspectPortOwner(expectedPort);
-      if (postOwner && !isPidInProcessGroup(postOwner.pid, child.pid) && cwd && !isCwdMatchingTarget(postOwner.cwd, cwd)) {
+      const postOwners = inspectPortOwners(expectedPort);
+      const foreignPost = postOwners.find(
+        (po) => !isPidInProcessGroup(po.pid, child.pid!) && Boolean(cwd) && !isCwdMatchingTarget(po.cwd, cwd)
+      );
+      if (foreignPost) {
         throw new Error(
-          `[BLOCKED] Spawned ${label} did not claim port ${expectedPort} (port is held by foreign PID ${postOwner.pid} in '${postOwner.cwd || "unknown"}'). Use '--strictPort' so the dev server never silently shifts ports.`
+          `[BLOCKED] Spawned ${label} did not claim port ${expectedPort} (port is held by foreign PID ${foreignPost.pid} in '${foreignPost.cwd || "unknown"}'). Use '--strictPort' so the dev server never silently shifts ports.`
         );
       }
     }
@@ -734,6 +792,15 @@ export class EnvOrchestrator {
   }
 
   async prepare(): Promise<ValidatedEnvConfig> {
+    try {
+      return await this._prepareInternal();
+    } catch (err) {
+      await this.teardown();
+      throw err;
+    }
+  }
+
+  private async _prepareInternal(): Promise<ValidatedEnvConfig> {
     const { envMode } = this.validated;
     let beUrl = this.validated.beUrl;
     const rawBeHealth = this.rawCfg.beHealthUrl || beUrl;

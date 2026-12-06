@@ -99,54 +99,66 @@ export function listEvidenceRuns(evidenceRoot: string) {
     .filter((d) => d.isDirectory())
     .map((d) => {
       const dir = path.join(evidenceRoot, d.name);
-      return {
-        runId: d.name,
-        dir,
-        updatedAt: fs.statSync(dir).mtime.toISOString(),
-      };
+      try {
+        return {
+          runId: d.name,
+          dir,
+          updatedAt: fs.statSync(dir).mtime.toISOString(),
+        };
+      } catch {
+        return null;
+      }
     })
+    .filter((x): x is { runId: string; dir: string; updatedAt: string } => x !== null)
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
     .slice(0, 30);
 
-  return topDirs.map(({ runId, dir, updatedAt }) => {
-    const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
-    const readOpt = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "");
-    let networkProof: unknown = null;
-    const npRaw = readOpt("network-proof.json");
-    if (npRaw) {
+  return topDirs
+    .map(({ runId, dir, updatedAt }) => {
       try {
-        networkProof = JSON.parse(npRaw);
+        const files = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
+        const readOpt = (f: string) =>
+          fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf-8") : "";
+        let networkProof: unknown = null;
+        const npRaw = readOpt("network-proof.json");
+        if (npRaw) {
+          try {
+            networkProof = JSON.parse(npRaw);
+          } catch {
+            networkProof = null;
+          }
+        }
+        let meta: unknown = null;
+        const metaRaw = readOpt("evidence-meta.json");
+        if (metaRaw) {
+          try {
+            meta = JSON.parse(metaRaw);
+          } catch {
+            meta = null;
+          }
+        }
+        const metaObj = meta as { videoFile?: string } | null;
+        const video = files.includes("demo.mp4")
+          ? "demo.mp4"
+          : files.includes("demo.webm")
+            ? "demo.webm"
+            : metaObj?.videoFile && files.includes(metaObj.videoFile)
+              ? metaObj.videoFile
+              : null;
+        return {
+          runId,
+          updatedAt,
+          video,
+          screenshots: files.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)).sort(),
+          meta,
+          networkProof,
+          evidenceTableMd: readOpt("evidence-table.md"),
+        };
       } catch {
-        networkProof = null;
+        return null;
       }
-    }
-    let meta: unknown = null;
-    const metaRaw = readOpt("evidence-meta.json");
-    if (metaRaw) {
-      try {
-        meta = JSON.parse(metaRaw);
-      } catch {
-        meta = null;
-      }
-    }
-    const metaObj = meta as { videoFile?: string } | null;
-    const video = files.includes("demo.mp4")
-      ? "demo.mp4"
-      : files.includes("demo.webm")
-        ? "demo.webm"
-        : metaObj?.videoFile && files.includes(metaObj.videoFile)
-          ? metaObj.videoFile
-          : null;
-    return {
-      runId,
-      updatedAt,
-      video,
-      screenshots: files.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)).sort(),
-      meta,
-      networkProof,
-      evidenceTableMd: readOpt("evidence-table.md"),
-    };
-  });
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 }
 
 export function resolveSafeEvidenceDir(evidenceRoot: string, runId: string | null): string | null {
@@ -208,6 +220,7 @@ export function createConsoleServer({
         }>(req);
         const cfg = loadConfig(configPath);
         const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
+        const hasExplicitFe = body.feHealthUrl !== undefined || body.feUrl !== undefined;
         const configuredApps =
           Array.isArray(body.apps) && body.apps.length > 0
             ? body.apps.map((a, idx) => ({
@@ -216,7 +229,16 @@ export function createConsoleServer({
                 url: String(a.url || "").trim(),
                 healthUrl: String(a.healthUrl || "").trim(),
               }))
-            : resolveProfileApps(profile);
+            : hasExplicitFe
+              ? [
+                  {
+                    id: "default",
+                    name: "Frontend",
+                    url: String(body.feUrl || "").trim(),
+                    healthUrl: String(body.feHealthUrl || "").trim(),
+                  },
+                ]
+              : resolveProfileApps(profile);
         const feUrl =
           body.feHealthUrl ||
           body.feUrl ||
@@ -224,7 +246,10 @@ export function createConsoleServer({
           configuredApps[0]?.url ||
           profile.feHealthUrl ||
           profile.feUrl;
-        const beUrl = body.beHealthUrl || profile.beHealthUrl || body.beUrl || profile.beUrl;
+        const hasExplicitBe = body.beHealthUrl !== undefined || body.beUrl !== undefined;
+        const beUrl = hasExplicitBe
+          ? String(body.beHealthUrl || body.beUrl || "").trim()
+          : profile.beHealthUrl || profile.beUrl;
 
         const [be, ...appProbes] = await Promise.all([
           beUrl ? probeHttp(beUrl, 3500) : Promise.resolve({ ok: false, status: 0, error: "Not set" }),
@@ -291,7 +316,14 @@ export function createConsoleServer({
       if (req.method === "POST" && pathname === "/api/jobs/run") {
         const body = await readJsonBody<{ action: string; params?: Record<string, unknown>; profileId?: string }>(req);
         const cfg = loadConfig(configPath);
-        const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
+        let profile = getActiveProfile(cfg);
+        if (body.profileId) {
+          const found = cfg.profiles.find((p) => p.id === body.profileId);
+          if (!found) {
+            return sendJson(res, 400, { error: `Workspace profile '${body.profileId}' not found.` });
+          }
+          profile = found;
+        }
         const job = runner.startJob(body.action, body.params || {}, cfg, profile);
         return sendJson(res, 201, { job });
       }
@@ -318,6 +350,10 @@ export function createConsoleServer({
           return;
         }
         const unsub = runner.subscribe(jobId, ({ event, payload }) => {
+          if (res.writableEnded || res.destroyed) {
+            unsub();
+            return;
+          }
           res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
           if (event === "done") {
             unsub();
@@ -512,6 +548,16 @@ export function startConsoleServer(port = 4310): Server {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(
+        `[ALERT] Port ${port} is already in use on 127.0.0.1. Open http://127.0.0.1:${port} or start another instance via 'pr-delivery console --port ${port + 1}'.`
+      );
+    } else {
+      console.error(`[ALERT] Console server error: ${err.message}`);
+    }
+    process.exit(1);
+  });
   server.listen(port, "127.0.0.1", () => {
     console.log(`[OK] PR Delivery Control Console running at http://127.0.0.1:${port}`);
     console.log(`[INFO] Local-only bind (127.0.0.1). Config stored outside Git at: ${defaultConfigPath()}`);

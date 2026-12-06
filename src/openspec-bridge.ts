@@ -96,6 +96,8 @@ function execOpenSpec(args: string[], cwd: string): string {
   return execFileSync(cmd, [...prefixArgs, ...args], {
     cwd,
     encoding: "utf-8",
+    maxBuffer: 10 * 1024 * 1024,
+    timeout: 60000,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }

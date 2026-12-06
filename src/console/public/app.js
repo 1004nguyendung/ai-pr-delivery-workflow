@@ -738,9 +738,26 @@ function buildHealthRow(name, res) {
 
 async function pingHealth() {
   try {
+    const p = getActiveProfile();
+    const payload = { profileId: state.config.activeProfileId };
+    if (state.envDirty && p) {
+      payload.beUrl = $("f-beUrl").value.trim();
+      payload.beHealthUrl = $("f-beHealthUrl").value.trim();
+      if (Array.isArray(p.apps) && p.apps.length > 0) {
+        payload.apps = p.apps.map((a) => ({
+          id: a.id,
+          name: a.name,
+          url: a.url,
+          healthUrl: a.healthUrl,
+        }));
+      } else {
+        payload.feUrl = $("f-feUrl").value.trim();
+        payload.feHealthUrl = $("f-feHealthUrl").value.trim();
+      }
+    }
     const res = await api("/api/health-check", {
       method: "POST",
-      body: JSON.stringify({ profileId: state.config.activeProfileId }),
+      body: JSON.stringify(payload),
     });
     const container = $("health-pills-list");
     container.innerHTML = "";
@@ -880,12 +897,20 @@ function attachToJob(jobId) {
       loadOpenSpec();
     }
     if ((currentJob.action === "auth-save" || currentJob.action === "openspec-scaffold") && currentJob.status === "passed") {
-      await loadConfig();
-      showToast(
-        currentJob.action === "auth-save"
-          ? "Saved auth session & synced path into workspace settings."
-          : "Scaffolded verify script & bound to workspace. Bind real locators & captureAC() before running."
-      );
+      if (state.envDirty) {
+        showToast(
+          currentJob.action === "auth-save"
+            ? "Saved auth session on disk. Save or discard your pending Apps & Env edits to sync."
+            : "Scaffolded verify script on disk. Save or discard your pending Apps & Env edits to sync."
+        );
+      } else {
+        await loadConfig();
+        showToast(
+          currentJob.action === "auth-save"
+            ? "Saved auth session & synced path into workspace settings."
+            : "Scaffolded verify script & bound to workspace. Bind real locators & captureAC() before running."
+        );
+      }
     }
     if (currentJob.action === "evidence-upload" && currentJob.status === "passed") {
       showToast("Evidence published successfully.");

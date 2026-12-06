@@ -12,6 +12,17 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.2` — 2026-12-06 (Audit Pass 3 & 4 + Real 3-Server Multi-App E2E Stress Verification)
+- **Port Guard, Process Cleanup & Cross-Platform Safety:**
+  - `src/env-orchestrator.ts`: Added `inspectPortOwners(port)` returning ALL unique listening PIDs on POSIX (`lsof`) and Windows (`netstat -ano -p tcp`); updated `replace` mode to terminate all owning listeners and fail with `[BLOCKED]` if the port cannot be reclaimed; wrapped `prepare()` in exception-safe `try/catch` auto-teardown so partial multi-app startup failures never leak Backend/App child processes.
+  - `install.ps1`: Fixed Windows PowerShell 5.1 junction removal footgun via `Remove-LinkSafely` (`[System.IO.Directory]::Delete($path, $false)` instead of `Remove-Item -Recurse`) and guarded `Do-Uninstall` to only remove links/shims owned by this repository.
+- **Multi-App Auth & Same-Origin Portal Isolation:**
+  - `src/visual-driver.ts`: Extended `loadRemappedStorageState()` to also remap loopback cookie domains (`localhost` ↔ `127.0.0.1` ↔ `::1`) so cookies saved on `localhost` work reliably on ephemeral `127.0.0.1:<port>` runs; cleared same-origin `localStorage` and seed markers when switching between path-routed portals sharing one origin (`https://app.example.com/advertiser` → `/admin`).
+- **Console Resilience & Live Health Parity:**
+  - `src/console/server.ts` & `src/console/public/app.js`: Hardened `POST /api/jobs/run` to return HTTP 400 on unknown `profileId`; made `POST /api/health-check` honor explicit live form `body.beUrl`/`body.feUrl`/`body.apps` over stale saved health URLs; wired `pingHealth()` to pass live dirty form values; protected dirty `Apps & Env` forms from being overwritten when background `auth-save`/`openspec-scaffold` finishes; added `EADDRINUSE` friendly error handler on `startConsoleServer()`, safe SSE closed-socket guard, and resilient `listEvidenceRuns()`.
+  - `src/openspec-bridge.ts` & `examples/demo-sandbox.mjs`: Added `10MB` `maxBuffer` + `60s` timeout to `execOpenSpec()`; added `flushOnError()` and `closeAllConnections()` to `demo-sandbox.mjs`.
+  - **Verification:** Expanded automated test suite to **40 passing tests**, plus verified with a **real 3-server Multi-App Playwright E2E stress test** (`backend` + `advertiser` + `publisher` on ephemeral ports with remapped cookies/localStorage and 0 leaked PIDs), live Playwright UI smoke test, and `yarn demo`.
+
 ### `v2.6.1` — 2026-12-06 (Two-Pass Full-Codebase Audit: Multi-App Auth Remapping, Hardened Port Guard & Strict Console Isolation)
 - **Multi-App Auth, `switchApp()` & Ephemeral Port Parity:**
   - `src/visual-driver.ts` & `src/cli.ts`: Added `loadRemappedStorageState()` to automatically remap loopback `origins[].origin` in `*.auth.json` when running under `--port-policy ephemeral` (fixing SPA `localStorage` auth loss on dynamic ports); validated all active apps' `storageState` files upfront in `cmdVerify`; hardened `driver.switchApp()` to initialize `currentAppId` from `apps[0]` (preserving manual login on initial app), always clear cookies on cross-app switches even when the destination app has no `storageState`, deduplicate `addInitScript` injection per `(origin, storageState)` with a once-per-origin `sessionStorage` guard, and fail loudly on missing `storageState`.

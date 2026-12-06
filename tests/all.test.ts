@@ -36,6 +36,7 @@ import {
   allocateFreePort,
   auditNetworkOrigin,
   EnvOrchestrator,
+  inspectPortOwners,
   isCwdMatchingTarget,
   isLocalUrl,
   isStaticAssetFetch,
@@ -2756,6 +2757,164 @@ test("Regression (v2.6.1): Strict app working-dir isolation, per-app PR repo rou
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
     await new Promise<void>((r) => liveSrv.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.6.2): Loopback cookie domain remap, exception-safe prepare() cleanup, same-origin switchApp isolation & Console strict guards", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v262-hardening-"));
+  try {
+    // 1. loadRemappedStorageState remaps loopback cookie domain localhost -> 127.0.0.1 while leaving external cookies untouched
+    const authFile = path.join(tmp, "loopback.auth.json");
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({
+        cookies: [
+          { name: "sid", value: "v1", domain: "localhost", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" },
+          { name: "ext", value: "v2", domain: ".example.com", path: "/", expires: -1, httpOnly: true, secure: true, sameSite: "Lax" },
+        ],
+        origins: [{ origin: "http://localhost:5173", localStorage: [{ name: "jwt", value: "tok" }] }],
+      }),
+      "utf-8"
+    );
+    const remapped = loadRemappedStorageState(authFile, "http://127.0.0.1:49999", "http://localhost:5173");
+    assert.equal(remapped.cookies[0].domain, "127.0.0.1");
+    assert.equal(remapped.cookies[1].domain, ".example.com");
+    assert.equal(remapped.origins[0].origin, "http://127.0.0.1:49999");
+
+    // 2. Same-origin switchApp clears localStorage + seed keys so prior portal token cannot leak
+    const deployedAuthFile = path.join(tmp, "deployed.auth.json");
+    fs.writeFileSync(
+      deployedAuthFile,
+      JSON.stringify({
+        cookies: [],
+        origins: [{ origin: "https://app.example.com", localStorage: [{ name: "roleToken", value: "tok-deployed" }] }],
+      }),
+      "utf-8"
+    );
+    let evalCalls = 0;
+    let initScriptCalls = 0;
+    const sameOriginPage = {
+      context: () => ({ clearCookies: async () => {}, addCookies: async () => {}, close: async () => {} }),
+      evaluate: async () => {
+        evalCalls += 1;
+      },
+      addInitScript: async () => {
+        initScriptCalls += 1;
+      },
+      waitForTimeout: async () => {},
+      goto: async () => {},
+      on: () => {},
+      mainFrame: () => ({}),
+      video: () => null,
+    };
+    const sameOriginDriver = new VisualVerifyDriver(sameOriginPage as never, {
+      outDir: path.join(tmp, "ev"),
+      envMeta: {
+        envMode: "deployed",
+        feUrl: "https://app.example.com/advertiser",
+        beUrl: "https://app.example.com",
+        expectedApiOrigin: "https://app.example.com",
+        apps: {
+          advertiser: { id: "advertiser", url: "https://app.example.com/advertiser", origin: "https://app.example.com", storageState: deployedAuthFile },
+          admin: { id: "admin", url: "https://app.example.com/admin", origin: "https://app.example.com", storageState: deployedAuthFile },
+        },
+      },
+    });
+    await sameOriginDriver.switchApp("admin");
+    assert.equal(initScriptCalls, 1);
+    const evalsBeforeReturn = evalCalls;
+    await sameOriginDriver.switchApp("advertiser");
+    assert.ok(evalCalls > evalsBeforeReturn, "Same-origin portal switch must clear localStorage before navigating");
+    assert.equal(initScriptCalls, 2, "Same-origin portal switch must re-seed target portal storageState");
+
+    // 3. EnvOrchestrator.prepare() auto-tears down already-started BE when App startup fails (zero leaked PIDs!)
+    const bePort = await allocateFreePort("127.0.0.1");
+    const fePort = await allocateFreePort("127.0.0.1");
+    const okServer = `const http=require("http");http.createServer((_,r)=>{r.writeHead(200);r.end("ok")}).listen(Number(process.env.PORT),"127.0.0.1");`;
+    const partialFailOrch = new EnvOrchestrator({
+      envMode: "fullstack-local",
+      portPolicy: "strict",
+      beUrl: `http://127.0.0.1:${bePort}`,
+      beCmd: `node -e '${okServer}'`,
+      beCwd: tmp,
+      feUrl: `http://127.0.0.1:${fePort}`,
+      feCmd: `node -e 'process.exit(3)'`,
+      feCwd: tmp,
+    });
+    await assert.rejects(() => partialFailOrch.prepare(), /exited early \(code=3/);
+    // Even WITHOUT calling partialFailOrch.teardown(), BE port MUST already be released!
+    if (process.platform !== "win32") {
+      assert.deepEqual(inspectPortOwners(bePort), [], "prepare() must auto-teardown BE if FE fails to boot");
+    }
+
+    // 4. Console POST /api/jobs/run rejects unknown profileId & POST /api/health-check respects live body.beUrl override
+    const liveBe = http.createServer((_, res) => {
+      res.writeHead(200);
+      res.end("ok");
+    });
+    await new Promise<void>((r) => liveBe.listen(0, "127.0.0.1", r));
+    const liveBePort = (liveBe.address() as AddressInfo).port;
+    const deadPort = await allocateFreePort("127.0.0.1");
+
+    const cfgPath = path.join(tmp, "cfg.json");
+    saveConfig(
+      {
+        activeProfileId: "p1",
+        profiles: [
+          {
+            id: "p1",
+            name: "Main",
+            repo: "",
+            envMode: "fullstack-local",
+            feUrl: `http://127.0.0.1:${deadPort}`,
+            beUrl: `http://127.0.0.1:${deadPort}`,
+            feHealthUrl: "",
+            beHealthUrl: `http://127.0.0.1:${deadPort}/health`,
+            feCmd: "",
+            feCwd: "",
+            beCmd: "",
+            beCwd: "",
+            verifyScript: "",
+            storageState: "",
+            ignoreOrigins: "",
+            testCmd: "",
+          },
+        ],
+      },
+      cfgPath
+    );
+    const { server } = createConsoleServer({ configPath: cfgPath });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const badJobRes = await fetch(`${base}/api/jobs/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run-tests", profileId: "nonexistent-ws" }),
+      });
+      assert.equal(badJobRes.status, 400);
+
+      const hcOverride = (await (
+        await fetch(`${base}/api/health-check`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            profileId: "p1",
+            feUrl: `http://127.0.0.1:${liveBePort}`,
+            beUrl: `http://127.0.0.1:${liveBePort}`,
+            beHealthUrl: "",
+          }),
+        })
+      ).json()) as { fe: { ok: boolean; url: string }; be: { ok: boolean; url: string } };
+      assert.equal(hcOverride.fe.ok, true);
+      assert.equal(hcOverride.be.ok, true);
+      assert.equal(hcOverride.be.url, `http://127.0.0.1:${liveBePort}`);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await new Promise<void>((r) => liveBe.close(() => r()));
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -149,7 +149,12 @@ function startServers() {
         resolve({
           feUrl: `http://127.0.0.1:${feServer.address().port}`,
           beUrl,
-          close: () => { feServer.close(); beServer.close(); },
+          close: () => {
+            feServer.close();
+            beServer.close();
+            if (typeof feServer.closeAllConnections === "function") feServer.closeAllConnections();
+            if (typeof beServer.closeAllConnections === "function") beServer.closeAllConnections();
+          },
         });
       });
     });
@@ -183,6 +188,7 @@ async function main() {
       envMeta,
     });
 
+    let finalized = false;
     try {
       await driver.init();
       await page.goto(envMeta.feUrl, { waitUntil: "networkidle" });
@@ -203,11 +209,15 @@ async function main() {
       await driver.captureAC("AC-3", page.locator("#quota-badge"), 'POST /api/blocklists/save trả 200 OK — badge cập nhật "Saved (3 / 50 Custom Sites)"');
 
       await driver.step("DONE", "Hoàn tất verify 3/3 AC + xác thực network origin", 600);
+      finalized = true;
       const result = await driver.finalize(context, { requireApiCalls: true });
       console.log("[PASS] Full-stack local visual verification completed!");
       console.log("  Video:", result.videoPath);
       console.log("  Network Proof:", result.networkProofPath, `(${result.networkAudit.totalApiCalls} API calls)`);
       console.log("  Evidence Table:", result.tablePath);
+    } catch (err) {
+      if (!finalized) await driver.flushOnError(context);
+      throw err;
     } finally {
       await browser.close();
     }
