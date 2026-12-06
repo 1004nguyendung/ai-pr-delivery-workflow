@@ -5,11 +5,12 @@
 
 ---
 
-## O1. OpenSpec Spec-Driven Intake (Step 1)
-When a repository uses **OpenSpec** (`openspec/changes/<change-id>/`):
-1. Read `proposal.md`, `design.md`, `tasks.md`, and all delta specs (`specs/**/spec.md`).
-2. Map every `#### Scenario:` (`GIVEN / WHEN / THEN`) 1-to-1 to a numbered `AC-1..AC-N`.
-3. Validate spec completeness (`openspec validate <change> --strict` when installed) before implementation.
+## O1. Mandatory OpenSpec Spec-Driven Intake (Step 1)
+**OpenSpec (`@fission-ai/openspec`) is a required workflow dependency** for every `task`, `epic`, and behavior-changing `bug`:
+1. Check `node bin/pr-delivery.mjs openspec list --project .`. If `openspec/` is missing in the target repo, automatically bootstrap it locally via `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + `.git/info/exclude` — zero team/PR impact).
+2. Author/read `proposal.md`, `design.md` (when architectural), `tasks.md`, and delta specs (`specs/**/spec.md`).
+3. Map every `#### Scenario:` (`GIVEN / WHEN / THEN`) 1-to-1 to a numbered `AC-1..AC-N`.
+4. Run `node bin/pr-delivery.mjs openspec validate <change>` (`--strict`) and pass **before** Checkpoint 1 & implementation.
 
 ---
 

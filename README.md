@@ -88,11 +88,8 @@ npm run console        # Mở http://127.0.0.1:4310
 # npm test && npm run demo
 ```
 
-> **Dùng OpenSpec kín cho repo công ty (không ảnh hưởng team):**
-> ```bash
-> node bin/pr-delivery.mjs openspec init-local --project /duong-dan/toi/repo-du-an
-> ```
-> Lệnh này chỉ tạo `openspec/` (`--tools none`) và tự thêm `openspec/` vào `.git/info/exclude` của riêng máy bạn — **không sửa `.gitignore`, không hiện file thừa trong `git status`**.
+> **OpenSpec là dependency bắt buộc (tự động khởi tạo kín cho từng repo):**
+> Khi bạn chạy `task` hoặc `epic` lần đầu trên bất kỳ repo dự án nào chưa có `openspec/`, quy trình **tự động chạy** `node bin/pr-delivery.mjs openspec init-local --project .` (`--tools none` + ẩn riêng `openspec/` vào `.git/info/exclude`) — vừa bắt buộc giữ chuẩn đặc tả OpenSpec, vừa **không sửa `.gitignore` và không ảnh hưởng team**. Bạn cũng có thể chạy trước bằng tay nếu muốn.
 
 ---
 

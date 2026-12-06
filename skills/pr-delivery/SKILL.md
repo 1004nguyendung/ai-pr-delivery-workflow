@@ -55,15 +55,14 @@ Users only type **1 keyword + link/key/description**:
 
 ---
 
-## Step 1 — OpenSpec Proposal, Strict Validation & Checkpoint 1 *(Spec-Driven Lock)*
+## Step 1 — Mandatory OpenSpec Proposal, Strict Validation & Checkpoint 1 *(Spec-Driven Lock)*
 
-Every implementation change (`task`, `epic`, and any non-trivial `bug` in an OpenSpec-enabled repo) follows the **OpenSpec 4-stage lifecycle (`propose → apply → verify → archive`)**:
+**OpenSpec (`@fission-ai/openspec`) is a required core dependency of this workflow** for every `task`, `epic`, and any `bug` that changes or clarifies expected behavior (`propose → apply → verify → archive`):
 
-1. **Detect OpenSpec in target repo:** Run `node <repo>/bin/pr-delivery.mjs openspec list --project .`.
-   - **If `openspec/` exists:**
-     - Create/update `openspec/changes/<change-id>/` containing `proposal.md`, `design.md` (if architectural), `specs/<capability>/spec.md` (`ADDED`/`MODIFIED`/`REMOVED` requirements with `#### Scenario:` `WHEN`/`THEN`), and `tasks.md`.
-     - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
-   - **If `openspec/` does NOT exist yet in target repo:** Explicitly report `OpenSpec: not initialized in <repo>` and offer `node <repo>/bin/pr-delivery.mjs openspec init-local --project .` (local-only via `.git/info/exclude`, zero team/PR impact) OR proceed with an explicit inline `AC-1..AC-N` contract.
+1. **Ensure OpenSpec workspace exists (zero-friction auto-bootstrap):** Run `node <repo>/bin/pr-delivery.mjs openspec list --project .`.
+   - **If `openspec/` does NOT exist yet in the target repo:** Automatically run **`node <repo>/bin/pr-delivery.mjs openspec init-local --project .`** (`--tools none` + hides `openspec/` in `<git-common-dir>/info/exclude` so teammates and `.gitignore` are never affected). Never silently skip OpenSpec on `task`/`epic`.
+   - Create/update `openspec/changes/<change-id>/` containing `proposal.md`, `design.md` (if architectural), `specs/<capability>/spec.md` (`ADDED`/`MODIFIED`/`REMOVED` requirements with `#### Scenario:` `WHEN`/`THEN`), and `tasks.md`.
+   - Run **`node <repo>/bin/pr-delivery.mjs openspec validate <change-id>`** (`openspec validate --strict --no-interactive`) — **must PASS before Checkpoint 1**.
 2. **Type-specific Checkpoint 1 deliverables:**
    - **`bug`:** Exact root cause (`file:line`), OpenSpec status (or change proposal if behavior spec changes), exact files to touch, **failing regression/property test** (Rule 3), and real target topology (`deployed` / `fe-local-be-dev` / `fullstack-local`).
    - **`task`:** Validated `openspec/changes/<change-id>/` (`proposal.md` + `specs/**/spec.md` + `tasks.md` passing `openspec validate --strict`) + real target topology.
