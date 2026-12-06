@@ -252,10 +252,13 @@ export class JobRunner {
         String(params.repo || profile.repo || ""),
         params.prNumber as string | number | undefined
       );
-      const rawUrl = String(params.repo || "").trim();
-      const args = rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
-        ? [cli, "intake", rawUrl]
-        : [cli, "intake", `${target.owner}/${target.name}`, String(target.prNumber)];
+      const rawUrl = String(params.repo || profile.repo || "").trim();
+      const args =
+        rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
+          ? [cli, "intake", rawUrl]
+          : target.hostname
+            ? [cli, "intake", `https://${target.hostname}/${target.owner}/${target.name}/pull/${target.prNumber}`]
+            : [cli, "intake", `${target.owner}/${target.name}`, String(target.prNumber)];
       if (params.strict) args.push("--strict");
       return {
         cmd: "node",
@@ -660,11 +663,43 @@ export class JobRunner {
     }
   }
 
-  stopAllRunningJobs(): void {
+  stopAllRunningJobs(graceMs = 2000): void {
     for (const job of this.jobs.values()) {
       if (job.status === "running") {
-        this.stopJob(job.id);
+        this.stopJob(job.id, graceMs);
       }
+    }
+  }
+
+  async stopAllRunningJobsAsync(graceMs = 2000): Promise<void> {
+    const waiters: Array<Promise<void>> = [];
+    for (const job of this.jobs.values()) {
+      if (job.status !== "running") continue;
+      const child = job.child;
+      this.stopJob(job.id, graceMs);
+      if (child && child.exitCode === null && child.signalCode === null) {
+        waiters.push(
+          new Promise<void>((resolve) => {
+            const capTimer = setTimeout(() => {
+              child.off("exit", onDone);
+              child.off("close", onDone);
+              resolve();
+            }, graceMs + 750);
+            capTimer.unref();
+            const onDone = (): void => {
+              clearTimeout(capTimer);
+              child.off("exit", onDone);
+              child.off("close", onDone);
+              resolve();
+            };
+            child.once("exit", onDone);
+            child.once("close", onDone);
+          })
+        );
+      }
+    }
+    if (waiters.length > 0) {
+      await Promise.all(waiters);
     }
   }
 }

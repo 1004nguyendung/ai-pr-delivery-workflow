@@ -396,19 +396,32 @@ export function createConsoleServer({
   return { server, runner };
 }
 
-export function closeServerGracefully(server: Server, runner: JobRunner, onDone?: () => void): void {
-  runner.stopAllRunningJobs();
-  const forceTimer = setTimeout(() => {
-    if (onDone) onDone();
-  }, 3000);
-  forceTimer.unref();
-  server.close(() => {
+export function closeServerGracefully(
+  server: Server,
+  runner: JobRunner,
+  onDone?: () => void,
+  { graceMs = 2000 }: { graceMs?: number } = {}
+): void {
+  let finished = false;
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
     clearTimeout(forceTimer);
     if (onDone) onDone();
+  };
+
+  const forceTimer = setTimeout(finish, graceMs + 1500);
+  forceTimer.unref();
+
+  const jobsDone = runner.stopAllRunningJobsAsync(graceMs).catch(() => {});
+  const serverClosed = new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    if (typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
   });
-  if (typeof server.closeAllConnections === "function") {
-    server.closeAllConnections();
-  }
+
+  Promise.all([serverClosed, jobsDone]).finally(finish);
 }
 
 export function startConsoleServer(port = 4310): Server {

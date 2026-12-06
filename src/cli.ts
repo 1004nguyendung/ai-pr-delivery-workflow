@@ -16,6 +16,7 @@ import { EnvOrchestrator, type ValidatedEnvConfig } from "./env-orchestrator.js"
 import {
   cleanupEvidenceDir,
   collectEvidenceArtifacts,
+  evaluateUploadCleanupSafety,
   postEvidenceToGitHubPr,
   renderUploadedEvidenceMarkdown,
   uploadEvidenceToBacklog,
@@ -445,6 +446,99 @@ async function cmdScaffold(positional: string[], flags: CliFlags): Promise<void>
   console.log(`[OK] Scaffolded ${scenarios.length} OpenSpec scenario(s) -> ${outPath}`);
 }
 
+export interface AuthStorageStateSnapshot {
+  cookies?: Array<{ name: string; value: string; domain?: string; path?: string }>;
+  origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
+}
+
+export function isLoginPageUrl(rawUrl: string): boolean {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    return /(?:^|\/)(?:login|signin|sign-in|sessions|session)(?:\/|$)/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
+function serializeCookieMap(state: AuthStorageStateSnapshot): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const c of state.cookies || []) {
+    map.set(`${c.domain || ""}|${c.path || ""}|${c.name}`, c.value);
+  }
+  return map;
+}
+
+function serializeLocalStorageMap(state: AuthStorageStateSnapshot): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const o of state.origins || []) {
+    for (const item of o.localStorage || []) {
+      map.set(`${o.origin}|${item.name}`, item.value);
+    }
+  }
+  return map;
+}
+
+function hasMapAdditionOrChange(baseline: Map<string, string>, current: Map<string, string>): boolean {
+  for (const [k, v] of current.entries()) {
+    if (!baseline.has(k) || baseline.get(k) !== v) return true;
+  }
+  return false;
+}
+
+export function hasAuthStateProgressed({
+  baseline,
+  current,
+  baselineUrl,
+  currentUrl,
+}: {
+  baseline: AuthStorageStateSnapshot;
+  current: AuthStorageStateSnapshot;
+  baselineUrl: string;
+  currentUrl: string;
+}): boolean {
+  const curCookies = serializeCookieMap(current);
+  const curStorage = serializeLocalStorageMap(current);
+  if (curCookies.size === 0 && curStorage.size === 0) return false;
+
+  const hasExplicitLoggedOutCookie = (current.cookies || []).some(
+    (c) => c.name === "logged_in" && String(c.value || "").toLowerCase() === "no"
+  );
+  const hasUserSessionCookie = (current.cookies || []).some((c) => c.name === "user_session" && Boolean(c.value));
+  if (hasExplicitLoggedOutCookie && !hasUserSessionCookie) return false;
+
+  const baseCookies = serializeCookieMap(baseline);
+  const baseStorage = serializeLocalStorageMap(baseline);
+  const cookiesChanged = hasMapAdditionOrChange(baseCookies, curCookies);
+  const storageChanged = hasMapAdditionOrChange(baseStorage, curStorage);
+
+  if (isLoginPageUrl(currentUrl) && !storageChanged) return false;
+  if (isLoginPageUrl(baselineUrl) && !isLoginPageUrl(currentUrl)) return true;
+  return cookiesChanged || storageChanged;
+}
+
+export function writeFileAtomicSync(targetPath: string, content: string, mode = 0o600): void {
+  const absTarget = path.resolve(targetPath);
+  const dir = path.dirname(absTarget);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(absTarget)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: "utf-8", mode });
+    try {
+      fs.chmodSync(tmpPath, mode);
+    } catch {
+      // best-effort on Windows
+    }
+    fs.renameSync(tmpPath, absTarget);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
+}
+
 async function cmdAuthSave(flags: CliFlags): Promise<void> {
   if (!flags.url || !flags.out) throw new Error("Usage: pr-delivery auth-save --url <login-url> --out <site.auth.json>");
   const absOut = path.resolve(expandHomePath(flags.out));
@@ -455,12 +549,8 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
   const page = await context.newPage();
 
   const saveState = async (): Promise<void> => {
-    await context.storageState({ path: absOut });
-    try {
-      fs.chmodSync(absOut, 0o600);
-    } catch {
-      // best-effort on Windows
-    }
+    const state = await context.storageState();
+    writeFileAtomicSync(absOut, JSON.stringify(state, null, 2) + "\n", 0o600);
   };
 
   try {
@@ -477,32 +567,37 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
       );
       await saveState();
     } else {
+      await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+      const baselineUrl = page.url();
+      const baselineState = await context.storageState().catch(() => ({ cookies: [], origins: [] }));
+
       console.log("[PHASE] Complete login in the browser window, then close the browser window to finish saving.");
-      let saving = false;
-      let savedAnyState = false;
-      const snapshot = async (requireNonEmpty: boolean): Promise<void> => {
-        if (saving || page.isClosed()) return;
-        saving = true;
+      let polling = false;
+      let latestValidState: AuthStorageStateSnapshot | null = null;
+      const pollState = async (): Promise<void> => {
+        if (polling || page.isClosed()) return;
+        polling = true;
         try {
-          const state = await context.storageState();
-          const hasAuthData = (state.cookies?.length || 0) > 0 || (state.origins?.length || 0) > 0;
-          if (!requireNonEmpty || hasAuthData) {
-            fs.writeFileSync(absOut, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
-            try {
-              fs.chmodSync(absOut, 0o600);
-            } catch {
-              // best-effort on Windows
-            }
-            if (hasAuthData) savedAnyState = true;
+          const currentUrl = page.url();
+          const current = await context.storageState();
+          if (
+            hasAuthStateProgressed({
+              baseline: baselineState,
+              current,
+              baselineUrl,
+              currentUrl,
+            })
+          ) {
+            latestValidState = current;
           }
         } catch {
           // page may be navigating or closing
         } finally {
-          saving = false;
+          polling = false;
         }
       };
-      page.on("load", () => void snapshot(true));
-      const interval = setInterval(() => void snapshot(true), 750);
+      page.on("load", () => void pollState());
+      const interval = setInterval(() => void pollState(), 750);
       try {
         await new Promise<void>((resolve) => {
           page.once("close", () => resolve());
@@ -511,13 +606,13 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
       } finally {
         clearInterval(interval);
       }
-      if (!savedAnyState && !fs.existsSync(absOut)) {
-        throw new Error("[AUTH] Browser closed before any cookies or storage state were captured; login was not saved.");
+      if (!latestValidState) {
+        const preservedNote = fs.existsSync(absOut) ? ` Existing file at ${absOut} was left untouched.` : "";
+        throw new Error(
+          `[AUTH] Browser closed before login completed (no authenticated session change detected).${preservedNote}`
+        );
       }
-      if (!savedAnyState) {
-        console.log(`[WARN] No new cookies/localStorage detected before closing; kept existing file at ${absOut}`);
-        return;
-      }
+      writeFileAtomicSync(absOut, JSON.stringify(latestValidState, null, 2) + "\n", 0o600);
     }
     console.log(`[PASS] Saved authenticated session -> ${absOut} (mode 0600, gitignored)`);
   } finally {
@@ -814,12 +909,25 @@ async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
     }
 
     let cleanedUp = false;
+    let cleanupSkippedReason: string | null = null;
     if (flags.cleanup) {
-      if (!flags.json) {
-        console.log(`[PHASE] Cleaning up local evidence folder ${evidence.runDir}`);
+      const cleanupSafety = evaluateUploadCleanupSafety({
+        evidence,
+        backlogResult,
+        githubResult,
+      });
+      if (!cleanupSafety.allowed) {
+        cleanupSkippedReason = cleanupSafety.reason;
+        if (!flags.json) {
+          console.log(`[WARN] ${cleanupSafety.reason} Local folder preserved at ${evidence.runDir}`);
+        }
+      } else {
+        if (!flags.json) {
+          console.log(`[PHASE] Cleaning up local evidence folder ${evidence.runDir}`);
+        }
+        cleanupEvidenceDir(evidence.runDir, cfg.evidenceRoot);
+        cleanedUp = true;
       }
-      cleanupEvidenceDir(evidence.runDir, cfg.evidenceRoot);
-      cleanedUp = true;
     }
 
     const summary = {
@@ -827,6 +935,7 @@ async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
       backlog: backlogResult,
       github: githubResult,
       cleanedUp,
+      ...(cleanupSkippedReason ? { cleanupSkippedReason } : {}),
     };
 
     if (flags.json) {

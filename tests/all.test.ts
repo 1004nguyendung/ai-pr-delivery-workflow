@@ -13,6 +13,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { hasAuthStateProgressed, isLoginPageUrl, writeFileAtomicSync } from "../src/cli.js";
 import {
   expandHomePath,
   loadConfig,
@@ -21,6 +22,7 @@ import {
   saveConfig,
   validateAndNormalizeConfig,
 } from "../src/console/config-store.js";
+import { JobRunner } from "../src/console/runner.js";
 import {
   closeServerGracefully,
   createConsoleServer,
@@ -38,7 +40,9 @@ import {
 import {
   cleanupEvidenceDir,
   collectEvidenceArtifacts,
+  evaluateUploadCleanupSafety,
   extractGitHubAssetUrl,
+  filterGitHubUploadableFiles,
   isGitHubAssetUploading,
   isSafeEvidenceDir,
   mergePrBodyEvidence,
@@ -1622,6 +1626,256 @@ test("Regression (v2.5.2): EnvOrchestrator fail-fast, 0-AC finalize block, Conso
     else process.env.WORKFLOW_ERROR_WEBHOOK_URL = prevWebhook;
     await new Promise<void>((r) => webhookServer.close(() => r()));
     await new Promise<void>((r) => server.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 11. v2.5.3 Critical Hardening Regressions ---
+test("Regression (v2.5.3): GitHub upload skips .webm safely & --cleanup refuses deleting unbacked local media", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v253-upload-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "AC-1.png"), Buffer.from("PNG_DATA"));
+    fs.writeFileSync(path.join(tmp, "demo.webm"), Buffer.from("WEBM_DATA"));
+    fs.writeFileSync(path.join(tmp, "empty.png"), Buffer.alloc(0));
+
+    const filtered = filterGitHubUploadableFiles(tmp, ["AC-1.png", "demo.webm", "empty.png"], 1024);
+    assert.deepEqual(
+      filtered.validFiles.map((f) => f.rel),
+      ["AC-1.png"]
+    );
+    assert.equal(filtered.skipped.length, 2);
+    assert.match(filtered.skipped.find((s) => s.file === "demo.webm")?.reason || "", /does not support \.webm|do not support \.webm/i);
+    assert.match(filtered.skipped.find((s) => s.file === "empty.png")?.reason || "", /Empty file/);
+
+    const evidence = {
+      runDir: tmp,
+      screenshots: ["AC-1.png"],
+      videoFile: "demo.webm",
+      meta: null,
+      networkProof: null,
+      evidenceTableMd: "",
+    };
+
+    // Case A: PR-only upload without github-auth (0 files uploaded anywhere) -> MUST block cleanup
+    const noMediaBacked = evaluateUploadCleanupSafety({
+      evidence,
+      backlogResult: null,
+      githubResult: { uploadedUrls: {}, skipped: [] },
+    });
+    assert.equal(noMediaBacked.allowed, false);
+    assert.deepEqual(noMediaBacked.unbackedFiles, ["AC-1.png", "demo.webm"]);
+
+    // Case B: GitHub-only upload skipped demo.webm -> MUST block cleanup so local video isn't lost
+    const webmUnbacked = evaluateUploadCleanupSafety({
+      evidence,
+      backlogResult: null,
+      githubResult: {
+        uploadedUrls: { "AC-1.png": "https://github.com/user-attachments/assets/abc-1" },
+        skipped: [{ file: "demo.webm", reason: "Unsupported" }],
+      },
+    });
+    assert.equal(webmUnbacked.allowed, false);
+    assert.deepEqual(webmUnbacked.unbackedFiles, ["demo.webm"]);
+
+    // Case C: Backlog skipped oversized video -> MUST block cleanup
+    const backlogSkippedVideo = evaluateUploadCleanupSafety({
+      evidence,
+      backlogResult: {
+        issueKey: "PROJ-1",
+        commentId: 1,
+        commentUrl: "https://demo.backlog.com/view/PROJ-1#comment-1",
+        uploaded: [{ id: 10, name: "AC-1.png", size: 8, localPath: "AC-1.png" }],
+        skipped: [{ file: "demo.webm", reason: "Exceeds limit" }],
+      },
+      githubResult: null,
+    });
+    assert.equal(backlogSkippedVideo.allowed, false);
+    assert.deepEqual(backlogSkippedVideo.unbackedFiles, ["demo.webm"]);
+
+    // Case D: Dual upload where Backlog archived BOTH AC-1.png & demo.webm while GitHub skipped .webm -> ALLOWED
+    const dualBacked = evaluateUploadCleanupSafety({
+      evidence,
+      backlogResult: {
+        issueKey: "PROJ-1",
+        commentId: 2,
+        commentUrl: "https://demo.backlog.com/view/PROJ-1#comment-2",
+        uploaded: [
+          { id: 10, name: "AC-1.png", size: 8, localPath: "AC-1.png" },
+          { id: 11, name: "demo.webm", size: 9, localPath: "demo.webm" },
+        ],
+        skipped: [],
+      },
+      githubResult: {
+        uploadedUrls: { "AC-1.png": "https://github.com/user-attachments/assets/abc-1" },
+        skipped: [{ file: "demo.webm", reason: "Unsupported" }],
+      },
+    });
+    assert.equal(dualBacked.allowed, true);
+    assert.deepEqual(dualBacked.unbackedFiles, []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.5.3): Non-TTY auth-save blocks unauthenticated login cookies & writes atomically (0600)", () => {
+  assert.equal(isLoginPageUrl("https://github.com/login"), true);
+  assert.equal(isLoginPageUrl("https://github.com/sessions/two-factor"), true);
+  assert.equal(isLoginPageUrl("http://localhost:5173/auth/login"), true);
+  assert.equal(isLoginPageUrl("https://github.com/org/repo/pull/12"), false);
+  assert.equal(isLoginPageUrl("http://localhost:5173/dashboard"), false);
+
+  const ghBaseline = {
+    cookies: [
+      { name: "_gh_sess", value: "anon1", domain: "github.com", path: "/" },
+      { name: "logged_in", value: "no", domain: ".github.com", path: "/" },
+    ],
+    origins: [],
+  };
+  // Closing GitHub login window before authenticating MUST NOT count as progressed
+  assert.equal(
+    hasAuthStateProgressed({
+      baseline: ghBaseline,
+      current: {
+        cookies: [
+          { name: "_gh_sess", value: "anon2_rotated", domain: "github.com", path: "/" },
+          { name: "logged_in", value: "no", domain: ".github.com", path: "/" },
+        ],
+        origins: [],
+      },
+      baselineUrl: "https://github.com/login",
+      currentUrl: "https://github.com/sessions/two-factor",
+    }),
+    false
+  );
+
+  // Completing GitHub login redirects off /login and sets logged_in=yes + user_session -> MUST pass
+  assert.equal(
+    hasAuthStateProgressed({
+      baseline: ghBaseline,
+      current: {
+        cookies: [
+          { name: "logged_in", value: "yes", domain: ".github.com", path: "/" },
+          { name: "user_session", value: "real_session_val", domain: "github.com", path: "/" },
+        ],
+        origins: [],
+      },
+      baselineUrl: "https://github.com/login",
+      currentUrl: "https://github.com/",
+    }),
+    true
+  );
+
+  // SPA modal login on root URL: unchanged -> false; localStorage token written -> true
+  assert.equal(
+    hasAuthStateProgressed({
+      baseline: { cookies: [{ name: "csrf", value: "1", domain: "localhost", path: "/" }], origins: [] },
+      current: { cookies: [{ name: "csrf", value: "1", domain: "localhost", path: "/" }], origins: [] },
+      baselineUrl: "http://localhost:5173/",
+      currentUrl: "http://localhost:5173/",
+    }),
+    false
+  );
+  assert.equal(
+    hasAuthStateProgressed({
+      baseline: { cookies: [], origins: [] },
+      current: {
+        cookies: [],
+        origins: [{ origin: "http://localhost:5173", localStorage: [{ name: "token", value: "jwt-ok" }] }],
+      },
+      baselineUrl: "http://localhost:5173/",
+      currentUrl: "http://localhost:5173/",
+    }),
+    true
+  );
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v253-atomic-"));
+  const target = path.join(tmp, "site.auth.json");
+  try {
+    writeFileAtomicSync(target, '{"cookies":[{"name":"a","value":"1"}]}\n', 0o600);
+    assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    writeFileAtomicSync(target, '{"cookies":[{"name":"a","value":"2"}]}\n', 0o600);
+    assert.match(fs.readFileSync(target, "utf-8"), /"value":"2"/);
+    assert.deepEqual(fs.readdirSync(tmp), ["site.auth.json"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.5.3): Graceful shutdown kills stubborn jobs before exit, GHES profile fallback & untracked forbidden files", async () => {
+  // 1. security-scan scanDirectory() catches untracked un-ignored .env/.pem/*.auth.json while respecting .gitignore
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v253-hard-"));
+  const gitDir = path.join(tmp, "repo");
+  const cfgPath = path.join(tmp, "config.json");
+  const pidFile = path.join(tmp, "stubborn.pid");
+  fs.mkdirSync(gitDir, { recursive: true });
+  try {
+    execFileSync("git", ["-C", gitDir, "init", "-q"]);
+    fs.writeFileSync(path.join(gitDir, ".gitignore"), ".env.ignored\n");
+    fs.writeFileSync(path.join(gitDir, ".env.ignored"), "PORT=3000\n");
+    fs.writeFileSync(path.join(gitDir, ".env.example"), "PORT=3000\n");
+    assert.equal(scanDirectory(gitDir).passed, true);
+
+    // Untracked, un-ignored .env and site.auth.json MUST be caught before `git add .`
+    fs.writeFileSync(path.join(gitDir, ".env"), "PORT=3000\n");
+    fs.writeFileSync(path.join(gitDir, "site.auth.json"), "{}\n");
+    const scanRes = scanDirectory(gitDir);
+    assert.equal(scanRes.passed, false);
+    assert.ok(scanRes.forbiddenFiles.includes(".env"));
+    assert.ok(scanRes.forbiddenFiles.includes("site.auth.json"));
+    assert.equal(scanRes.forbiddenFiles.includes(".env.ignored"), false);
+    assert.equal(scanRes.forbiddenFiles.includes(".env.example"), false);
+
+    // 2. Console runner pr-intake preserves GHES hostname when falling back to profile.repo URL
+    const runnerOnly = new JobRunner({ repoRoot: REPO_ROOT, configPath: cfgPath });
+    const cfg = loadConfig(cfgPath);
+    const ghesSpec = runnerOnly.buildCommand(
+      "pr-intake",
+      { repo: "", prNumber: "" },
+      cfg,
+      { ...cfg.profiles[0], repo: "https://git.corp.local/team/api/pull/99" }
+    );
+    assert.ok(ghesSpec.args.includes("https://git.corp.local/team/api/pull/99"));
+
+    // 3. closeServerGracefully MUST wait for stubborn SIGTERM-ignoring child job to be SIGKILLed before onDone
+    if (process.platform !== "win32") {
+      const stubbornCmd = `node -e 'const fs=require("fs"); process.on("SIGTERM", ()=>{}); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(()=>{}, 10000);'`;
+      saveConfig(
+        {
+          profiles: [{ ...cfg.profiles[0], feCwd: tmp, testCmd: stubbornCmd }],
+          activeProfileId: cfg.profiles[0].id,
+        },
+        cfgPath
+      );
+      const { server, runner } = createConsoleServer({ configPath: cfgPath });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const addr = server.address() as AddressInfo;
+      const runRes = await fetch(`http://127.0.0.1:${addr.port}/api/jobs/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run-tests" }),
+      });
+      assert.equal(runRes.status, 201);
+
+      const deadline = Date.now() + 4000;
+      while (!fs.existsSync(pidFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.ok(fs.existsSync(pidFile), "Stubborn job should write its PID");
+      const childPid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+      assert.ok(childPid > 0);
+
+      await new Promise<void>((resolve) => closeServerGracefully(server, runner, resolve, { graceMs: 350 }));
+      await new Promise((r) => setTimeout(r, 100));
+
+      let alive = true;
+      try {
+        process.kill(childPid, 0);
+      } catch {
+        alive = false;
+      }
+      assert.equal(alive, false, `Stubborn child pid ${childPid} survived closeServerGracefully!`);
+    }
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

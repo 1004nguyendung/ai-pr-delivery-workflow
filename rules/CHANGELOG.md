@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.5.3` — 2026-12-06 (Critical Hardening: Safe `--cleanup`, GitHub `.webm` Guard, Non-TTY `auth-save` Protection, Graceful Job Teardown & Untracked Secret Hygiene)
+- **Data Safety & Upload Reliability:**
+  - `src/evidence-uploader.ts` & `src/cli.ts`: Added `evaluateUploadCleanupSafety()` so `--cleanup` refuses to delete local evidence if any screenshot/video was skipped or unbacked across all upload targets (zero silent media loss); added `filterGitHubUploadableFiles()` so `.webm` videos on machines without system `ffmpeg` are cleanly skipped on GitHub PR upload instead of crashing the entire upload job.
+  - `src/visual-driver.ts` & `src/ticket-intake.ts`: Added 60s execution timeouts to `ffmpeg` transcoding/remuxing and increased Backlog attachment upload timeout to 90s for large video files.
+- **Auth, Process Lifecycle & Security:**
+  - `src/cli.ts`: Hardened non-TTY `auth-save` with baseline state comparison (`isLoginPageUrl` + `hasAuthStateProgressed`) and atomic temp-file writes (`writeFileAtomicSync`, mode `0600`) so closing/canceling a login window (e.g. GitHub `logged_in=no`) never clobbers a valid existing `*.auth.json`.
+  - `src/console/runner.ts` & `src/console/server.ts`: Added `stopAllRunningJobsAsync()` and updated `closeServerGracefully()` to wait for active child jobs (`SIGTERM -> SIGKILL`) before exiting; preserved GHES hostnames on `pr-intake` profile fallback.
+  - `src/security-scan.ts`: Checked `FORBIDDEN_FILE_RE` across all non-gitignored candidate files (catching untracked `.env`/`.pem`/`*.auth.json` before `git add .`) and canonicalized git/target paths via `fs.realpathSync` to fix macOS `/var` ↔ `/private/var` relative-path mismatches.
+  - `tests/all.test.ts`: Expanded automated test suite to **31 passing tests**.
+
 ### `v2.5.2` — 2026-12-06 (Deep Audit Hardening: Secret Redaction, Security-Scan Edge Cases, Rule E4 0-AC Block, Fail-Fast Orchestrator & Console Multi-Repo/Auth Parity)
 - **Security & Data Integrity (`P0`):**
   - `src/ticket-intake.ts`: Redacted `apiKey` inside `backlogGetJson()` catch errors (matching upload/comment/download methods).

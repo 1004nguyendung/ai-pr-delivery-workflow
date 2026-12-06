@@ -573,7 +573,7 @@ export class VisualVerifyDriver {
         execFileSync(
           "ffmpeg",
           ["-y", "-i", targetWebm, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "22", targetMp4],
-          { stdio: "ignore" }
+          { stdio: "ignore", timeout: 60000 }
         );
         if (fs.existsSync(targetMp4) && fs.statSync(targetMp4).size > 0) {
           finalVideoFile = "demo.mp4";
@@ -593,7 +593,10 @@ export class VisualVerifyDriver {
         if (pwFfmpeg) {
           const remuxed = path.join(this.outDir, "demo.seekable.webm");
           try {
-            execFileSync(pwFfmpeg, ["-y", "-i", targetWebm, "-c", "copy", remuxed], { stdio: "ignore" });
+            execFileSync(pwFfmpeg, ["-y", "-i", targetWebm, "-c", "copy", remuxed], {
+              stdio: "ignore",
+              timeout: 60000,
+            });
             if (fs.existsSync(remuxed) && fs.statSync(remuxed).size > 0) {
               fs.renameSync(remuxed, targetWebm);
             }

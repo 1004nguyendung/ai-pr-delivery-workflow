@@ -285,7 +285,7 @@ export async function uploadBacklogSpaceAttachment(
       method: "POST",
       headers: { Accept: "application/json" },
       body: form,
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(90000),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

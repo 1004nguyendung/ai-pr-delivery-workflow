@@ -48,13 +48,22 @@ const SECRET_RULES: ReadonlyArray<{ name: string; re: RegExp }> = [
   },
 ];
 
+function canonicalPath(p: string): string {
+  const abs = path.resolve(p);
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
 function resolveGitRoot(dir: string): string | null {
   try {
     const out = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    return out ? path.resolve(out) : null;
+    return out ? canonicalPath(out) : null;
   } catch {
     return null;
   }
@@ -140,7 +149,7 @@ function listCandidateFiles(root: string, gitRoot: string | null): Array<{ full:
 }
 
 export function scanDirectory(targetDir: string): SecurityScanResult {
-  const root = path.resolve(targetDir);
+  const root = canonicalPath(targetDir);
   const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];
@@ -154,6 +163,18 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
     findings.push(...scanTextForSecrets(buf.toString("utf-8"), rel));
   }
 
+  const seenForbidden = new Set<string>();
+  const addForbidden = (fileRel: string): void => {
+    if (FORBIDDEN_FILE_RE.test(fileRel) && !fileRel.endsWith(".example") && !seenForbidden.has(fileRel)) {
+      seenForbidden.add(fileRel);
+      forbiddenFiles.push(fileRel);
+    }
+  };
+
+  for (const { rel } of candidates) {
+    addForbidden(rel);
+  }
+
   if (gitRoot) {
     const tracked = execFileSync("git", ["-C", root, "ls-files", "--", "."], {
       encoding: "utf-8",
@@ -162,15 +183,9 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
       .split(/\r?\n/)
       .filter(Boolean);
     for (const f of tracked) {
-      if (FORBIDDEN_FILE_RE.test(f) && !f.endsWith(".example")) {
-        forbiddenFiles.push(f);
-      }
-    }
-  } else {
-    for (const { rel } of candidates) {
-      if (FORBIDDEN_FILE_RE.test(rel) && !rel.endsWith(".example")) {
-        forbiddenFiles.push(rel);
-      }
+      const full = path.resolve(root, f);
+      const repoRel = path.relative(gitRoot, full).replace(/\\/g, "/");
+      addForbidden(repoRel);
     }
   }
 
@@ -184,7 +199,7 @@ export function scanDirectory(targetDir: string): SecurityScanResult {
 }
 
 export function scanStagedDiff(repoDir: string): SecurityScanResult {
-  const root = path.resolve(repoDir);
+  const root = canonicalPath(repoDir);
   const gitRoot = resolveGitRoot(root);
   const findings: SecretFinding[] = [];
   const forbiddenFiles: string[] = [];

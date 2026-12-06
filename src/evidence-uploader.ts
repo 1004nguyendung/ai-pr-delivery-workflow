@@ -23,6 +23,7 @@ const EVIDENCE_MARKER_START = "<!-- pr-delivery-evidence:start -->";
 const EVIDENCE_MARKER_END = "<!-- pr-delivery-evidence:end -->";
 const MAX_BACKLOG_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_GITHUB_FILE_BYTES = 10 * 1024 * 1024;
+export const GITHUB_SUPPORTED_MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov"]);
 
 export interface EvidenceCaptureMeta {
   acId: string;
@@ -123,6 +124,91 @@ export function collectEvidenceArtifacts(runDir: string): CollectedEvidence {
     networkProof,
     evidenceTableMd,
   };
+}
+
+export interface UploadCleanupSafetyResult {
+  allowed: boolean;
+  unbackedFiles: string[];
+  reason: string | null;
+}
+
+export function filterGitHubUploadableFiles(
+  runDir: string,
+  files: string[],
+  maxFileBytes = MAX_GITHUB_FILE_BYTES
+): { validFiles: Array<{ rel: string; full: string }>; skipped: SkippedUpload[] } {
+  const absRunDir = path.resolve(runDir);
+  const validFiles: Array<{ rel: string; full: string }> = [];
+  const skipped: SkippedUpload[] = [];
+
+  for (const rel of files) {
+    const full = path.join(absRunDir, rel);
+    if (!fs.existsSync(full)) continue;
+    const ext = path.extname(rel).toLowerCase();
+    if (!GITHUB_SUPPORTED_MEDIA_EXTS.has(ext)) {
+      skipped.push({
+        file: rel,
+        reason:
+          ext === ".webm"
+            ? "GitHub PR attachments do not support .webm video (install system ffmpeg to convert to .mp4)"
+            : `Unsupported media file type '${ext || "(none)"}' for GitHub PR attachments`,
+      });
+      continue;
+    }
+    const size = fs.statSync(full).size;
+    if (size === 0) {
+      skipped.push({ file: rel, reason: "Empty file (0 bytes)" });
+      continue;
+    }
+    if (size > maxFileBytes) {
+      skipped.push({
+        file: rel,
+        reason: `Exceeds GitHub upload limit (${(size / (1024 * 1024)).toFixed(1)}MB > ${(maxFileBytes / (1024 * 1024)).toFixed(0)}MB)`,
+      });
+      continue;
+    }
+    validFiles.push({ rel, full });
+  }
+
+  return { validFiles, skipped };
+}
+
+export function evaluateUploadCleanupSafety({
+  evidence,
+  backlogResult,
+  githubResult,
+}: {
+  evidence: CollectedEvidence;
+  backlogResult: BacklogEvidenceUploadResult | null;
+  githubResult: { uploadedUrls: Record<string, string>; skipped: SkippedUpload[] } | null;
+}): UploadCleanupSafetyResult {
+  const allMedia = [...evidence.screenshots, ...(evidence.videoFile ? [evidence.videoFile] : [])];
+  if (allMedia.length === 0) {
+    return { allowed: true, unbackedFiles: [], reason: null };
+  }
+
+  const backedUp = new Set<string>();
+  if (backlogResult) {
+    for (const u of backlogResult.uploaded) {
+      if (u.localPath) backedUp.add(u.localPath);
+      if (u.name) backedUp.add(u.name);
+    }
+  }
+  if (githubResult) {
+    for (const rel of Object.keys(githubResult.uploadedUrls || {})) {
+      backedUp.add(rel);
+    }
+  }
+
+  const unbackedFiles = allMedia.filter((rel) => !backedUp.has(rel));
+  if (unbackedFiles.length > 0) {
+    return {
+      allowed: false,
+      unbackedFiles,
+      reason: `Refusing --cleanup: ${unbackedFiles.length} local media file(s) were not uploaded to any destination (${unbackedFiles.join(", ")}).`,
+    };
+  }
+  return { allowed: true, unbackedFiles: [], reason: null };
 }
 
 export function isSafeEvidenceDir(runDir: string, evidenceRoot?: string): boolean {
@@ -304,7 +390,7 @@ export async function uploadEvidenceToBacklog({
       continue;
     }
     const att = await uploadBacklogSpaceAttachment(target, apiKey, full, { baseOrigin });
-    uploaded.push(att);
+    uploaded.push({ ...att, localPath: rel });
   }
 
   let markdown = renderUploadedEvidenceMarkdown({
@@ -363,26 +449,7 @@ export async function uploadFilesToGitHubPrViaPlaywright({
   }
 
   const uploadedUrls: Record<string, string> = {};
-  const skipped: SkippedUpload[] = [];
-  const validFiles: Array<{ rel: string; full: string }> = [];
-
-  for (const rel of files) {
-    const full = path.join(path.resolve(runDir), rel);
-    if (!fs.existsSync(full)) continue;
-    const size = fs.statSync(full).size;
-    if (size === 0) {
-      skipped.push({ file: rel, reason: "Empty file (0 bytes)" });
-      continue;
-    }
-    if (size > maxFileBytes) {
-      skipped.push({
-        file: rel,
-        reason: `Exceeds GitHub upload limit (${(size / (1024 * 1024)).toFixed(1)}MB > ${(maxFileBytes / (1024 * 1024)).toFixed(0)}MB)`,
-      });
-      continue;
-    }
-    validFiles.push({ rel, full });
-  }
+  const { validFiles, skipped } = filterGitHubUploadableFiles(runDir, files, maxFileBytes);
 
   if (validFiles.length === 0) {
     return { uploadedUrls, skipped };
