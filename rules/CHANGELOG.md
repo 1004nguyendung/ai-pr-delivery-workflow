@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.5.0` — 2026-12-06 (Automated Backlog + GitHub PR Evidence Upload & Safe Local Cleanup)
+- **Trigger:** Strict enterprise environments often disallow creating new GitHub Org asset repos or public Google Drive shares, yet teams require automated evidence publishing to BOTH Backlog tickets and GitHub PRs with automatic local cleanup.
+- **Features:**
+  - `src/ticket-intake.ts`: Added `uploadBacklogSpaceAttachment()` (`POST /api/v2/space/attachment` via Node 20+ native `FormData`/`Blob`) and extended `postBacklogComment()` to bind `attachmentId[]`.
+  - `src/evidence-uploader.ts` & `src/cli.ts`: Added `pr-delivery upload <evidence-dir> [--ticket <URL|KEY>] [--pr <URL|owner/repo#num>] [--github-auth <github.auth.json>] [--update-pr-body] [--cleanup]`:
+    - Uploads `AC-*.png` + `demo.mp4` directly to the Backlog ticket with AC table & cross-linked PR URL.
+    - Uploads inline screenshots + video to GitHub PR native `user-attachments` via Playwright (`--github-auth` storageState) or posts cross-linked Backlog evidence table via `gh pr comment` / idempotent `gh pr edit` (`<!-- pr-delivery-evidence:start/end -->`).
+    - Safely removes `<evidence-dir>` on `--cleanup` **only** when 100% of upload targets succeed and `isSafeEvidenceDir()` confirms it is a real evidence directory (never repo root/home/cwd).
+  - `src/console/`: Added `evidence-upload` runner action, `POST /api/evidence/open`, `DELETE /api/evidence`, `githubAuthState` setting in Realtime Env, and `Upload Backlog / PR` + `Open Folder` + `Delete Local` controls in Visual Evidence Board.
+
 ### `v2.4.0` — 2026-12-06 (Global CLI Symlink, Backlog Attachment Download, Console Auth-Save & Graceful SSE Shutdown)
 - **Trigger:** Final polish pass addressing remaining edge cases and developer ergonomics (global `pr-delivery` command across repositories, Phase 0 visual inspection of Backlog attachments, Console `auth-save` + SSE shutdown, and non-git security scans).
 - **Features & Fixes:**

@@ -24,7 +24,8 @@ export type JobAction =
   | "security-scan"
   | "run-tests"
   | "visual-verify-demo"
-  | "visual-verify-run";
+  | "visual-verify-run"
+  | "evidence-upload";
 
 export interface JobLogEntry {
   ts: string;
@@ -86,6 +87,7 @@ const ACTION_MILESTONES: Record<string, string[]> = {
   "run-tests": ["Build TypeScript", "Execute Unified Test Suite"],
   "visual-verify-demo": ["Check FE/BE Health", "Record Browser & Capture ACs", "Audit Network Origin"],
   "visual-verify-run": ["Check Target Environment", "Record Browser & Capture ACs", "Audit Network Origin"],
+  "evidence-upload": ["Upload Evidence to Backlog / PR", "Post Summary & Cleanup"],
 };
 
 const MAX_STORED_JOBS = 100;
@@ -153,6 +155,8 @@ export class JobRunner {
         line.includes("Rendering structured ticket") ||
         line.includes("Downloading ") ||
         line.includes("Complete login in the browser") ||
+        line.includes("Posting evidence table") ||
+        line.includes("Cleaning up local evidence") ||
         line.includes("Archiving OpenSpec")
       ) {
         job.completedSteps = Math.max(job.completedSteps, 1);
@@ -163,6 +167,7 @@ export class JobRunner {
       line.includes("[ENV OK]") ||
       line.includes("[OK] Initialized") ||
       line.includes("[OK] Scaffolded") ||
+      line.includes("[OK] Backlog uploaded") ||
       line.includes("✔ ") ||
       line.includes('"summary"')
     ) {
@@ -427,6 +432,37 @@ export class JobRunner {
         env,
         label: `Visual Verify (${profile.name} · ${profile.envMode})`,
         evidenceRunId: runId,
+      };
+    }
+
+    if (action === "evidence-upload") {
+      const runId = String(params.runId || "").trim();
+      if (!runId || runId.includes("..") || runId.includes("/") || runId.includes("\\")) {
+        throw new Error("Select a valid evidence run before uploading.");
+      }
+      const rootAbs = path.resolve(config.evidenceRoot);
+      const runDir = path.resolve(rootAbs, runId);
+      if (!runDir.startsWith(rootAbs + path.sep) || !fs.existsSync(runDir)) {
+        throw new Error(`Evidence run directory not found: ${runId}`);
+      }
+      const ticket = String(params.ticket || "").trim();
+      const pr = String(params.pr || "").trim();
+      if (!ticket && !pr) {
+        throw new Error("Provide a Backlog ticket key/URL and/or a GitHub PR URL to upload evidence.");
+      }
+      const args = [cli, "upload", runDir];
+      if (ticket) args.push("--ticket", ticket);
+      if (pr) args.push("--pr", pr);
+      if (params.githubAuth) args.push("--github-auth", String(params.githubAuth));
+      if (params.updatePrBody) args.push("--update-pr-body");
+      if (params.cleanup) args.push("--cleanup");
+      return {
+        cmd: "node",
+        args,
+        cwd: this.repoRoot,
+        env,
+        label: `Upload Evidence (${runId})`,
+        evidenceRunId: params.cleanup ? null : runId,
       };
     }
 

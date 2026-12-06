@@ -239,6 +239,10 @@
                   </div>
                 </label>
                 <label class="span-2">
+                  <span>GitHub Auth State (*.auth.json — optional for inline PR image/video upload)</span>
+                  <input id="f-githubAuthState" type="text" placeholder="~/.pr-delivery-github.auth.json" />
+                </label>
+                <label class="span-2">
                   <span>Slack Error Alert Webhook URL (stored 0600, masked)</span>
                   <div class="row-inputs">
                     <input id="f-webhookUrl" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/..." />
@@ -264,7 +268,9 @@
             <div class="row-actions">
               <select id="evidence-run-select" aria-label="Select evidence run"></select>
               <button type="button" id="btn-refresh-evidence" class="btn btn-secondary">Refresh</button>
+              <button type="button" id="btn-open-evidence-folder" class="btn btn-secondary">Open Folder</button>
               <button type="button" id="btn-copy-table" class="btn btn-primary">Copy PR Markdown</button>
+              <button type="button" id="btn-delete-evidence" class="btn btn-danger">Delete Local</button>
             </div>
           </div>
 
@@ -274,6 +280,16 @@
 
           <div id="evidence-content" hidden>
             <div id="env-proof-banner" class="proof-banner"></div>
+
+            <div class="advanced-box mb-md" style="margin-bottom: 1rem;">
+              <div class="row-inputs">
+                <input id="upload-ticket" type="text" placeholder="Backlog Ticket URL or KEY-123" />
+                <input id="upload-pr" type="text" placeholder="GitHub PR URL or owner/repo#123" />
+                <label class="check-inline"><input id="upload-pr-body" type="checkbox" /> Update PR Body</label>
+                <label class="check-inline"><input id="upload-cleanup" type="checkbox" /> Clean Local After Upload</label>
+                <button type="button" id="btn-upload-evidence" class="btn btn-primary">Upload Backlog / PR</button>
+              </div>
+            </div>
 
             <div class="evidence-board">
               <div class="board-left">

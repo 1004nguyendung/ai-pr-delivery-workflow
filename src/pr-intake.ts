@@ -215,10 +215,14 @@ export function parsePrTarget(repoOrUrl: string | undefined, maybePrNumber?: str
     if (host !== "github.com") result.hostname = host;
     return result;
   }
+  const hashMatch = first.match(/^([^/\s#]+)\/([^/\s#]+)#(\d+)$/);
+  if (hashMatch) {
+    return { owner: hashMatch[1], name: hashMatch[2], prNumber: Number(hashMatch[3]) };
+  }
   const { owner, name } = parseRepo(first);
   const prNumber = Number(maybePrNumber);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`Invalid PR number '${maybePrNumber}'. Pass '<owner>/<repo> <number>' or a GitHub PR URL.`);
+    throw new Error(`Invalid PR number '${maybePrNumber}'. Pass '<owner>/<repo> <number>', '<owner>/<repo>#<number>', or a GitHub PR URL.`);
   }
   return { owner, name, prNumber };
 }

@@ -32,6 +32,7 @@ export interface IntegrationsConfig {
   backlogApiKey: string;
   backlogApiKeySet?: boolean;
   clearBacklogApiKey?: boolean;
+  githubAuthState?: string;
 }
 
 export interface DeliveryConfig {
@@ -65,6 +66,7 @@ export function createDefaultConfig(): DeliveryConfig {
     integrations: {
       backlogSpaceHost: "",
       backlogApiKey: "",
+      githubAuthState: "",
     },
     profiles: [
       {
@@ -141,6 +143,7 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
         .replace(/^https?:\/\//i, "")
         .replace(/\/.*$/, ""),
       backlogApiKey: String(raw?.integrations?.backlogApiKey || "").trim(),
+      githubAuthState: String(raw?.integrations?.githubAuthState || "").trim(),
     },
     profiles,
     updatedAt: new Date().toISOString(),
@@ -158,6 +161,7 @@ export function redactConfigForClient(cfg: DeliveryConfig): DeliveryConfig {
     backlogSpaceHost: clone?.integrations?.backlogSpaceHost || "",
     backlogApiKey: "",
     backlogApiKeySet: hasKey,
+    githubAuthState: clone?.integrations?.githubAuthState || "",
   };
   return clone;
 }
@@ -187,6 +191,7 @@ export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configP
         merged.integrations = {
           backlogSpaceHost: merged.integrations?.backlogSpaceHost ?? existing.integrations?.backlogSpaceHost ?? "",
           backlogApiKey: existingKey,
+          githubAuthState: merged.integrations?.githubAuthState ?? existing.integrations?.githubAuthState ?? "",
         };
       }
       const existingWebhook = String(existing?.webhookUrl || "").trim();

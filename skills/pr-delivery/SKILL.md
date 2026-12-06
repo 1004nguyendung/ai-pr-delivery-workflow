@@ -106,8 +106,8 @@ Users only type **1 keyword + link/key/description**:
 ## Step 4 — Ship PR, Reply & OpenSpec Archive
 1. Verify clean `git status` (no scratch/temp scripts or auth files staged).
 2. Commit with approved Conventional Commit message and push.
-3. Create/update PR with the **AC Verification & Evidence Table** (E3).
-4. Post replies to every handled GitHub review thread via `node <repo>/bin/pr-delivery.mjs reply --thread-id <PRRT_...> --body "<reply>"` (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof), and post/draft concise QA handoff comment for Backlog via `node <repo>/bin/pr-delivery.mjs ticket <BACKLOG_URL|KEY> --comment "<handoff>"`.
+3. Create/update PR with the **AC Verification & Evidence Table** (E3). When visual evidence was recorded locally, run `pr-delivery upload <evidence-dir> --ticket <BACKLOG_KEY> --pr <PR_URL> [--github-auth ~/.pr-delivery-github.auth.json] [--update-pr-body] --cleanup` to automatically upload attachments to Backlog + inline media/evidence table to the GitHub PR and clean up local artifacts.
+4. Post replies to every handled GitHub review thread via `pr-delivery reply --thread-id <PRRT_...> --body "<reply>" [--resolve]` (`FIX` with commit SHA; `REFUTE` with technical `file:line` proof).
 5. **OpenSpec Archive:** Once verified/merged, run `node <repo>/bin/pr-delivery.mjs openspec archive <change-id> --project .` so delta specs merge cleanly into `openspec/specs/` and the change moves to `openspec/changes/archive/`.
 
 ---

@@ -35,6 +35,15 @@ import {
   validateEnvConfig,
 } from "../src/env-orchestrator.js";
 import {
+  cleanupEvidenceDir,
+  collectEvidenceArtifacts,
+  extractGitHubAssetUrl,
+  isSafeEvidenceDir,
+  mergePrBodyEvidence,
+  renderUploadedEvidenceMarkdown,
+  uploadEvidenceToBacklog,
+} from "../src/evidence-uploader.js";
+import {
   archiveOpenSpecChange,
   initOpenSpecLocal,
   listOpenSpecChanges,
@@ -1161,6 +1170,192 @@ test("Feature (v2.4.0): PR FE_FILE_RE + checks truncation, global CLI installer 
     assert.ok(Date.now() - start < 2000, "Server should close immediately without waiting on keep-alive sockets");
   } finally {
     req.destroy();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// --- 9. v2.5.0 Automated Evidence Upload (Backlog + GitHub PR) & Safe Local Cleanup ---
+test("Feature (v2.5.0): Backlog evidence upload attaches screenshots/video via multipart + comment & never leaks API key", async () => {
+  const secretKey = "synthetic_upload_key_2500";
+  let nextAttId = 101;
+  const receivedAttachments: string[] = [];
+  let receivedCommentBody = "";
+
+  const mockServer = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    assert.equal(u.searchParams.get("apiKey"), secretKey);
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf-8");
+      if (req.method === "POST" && u.pathname === "/api/v2/space/attachment") {
+        if (raw.includes("FORCE_FAIL_UPLOAD")) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ errors: [{ message: "File too large" }] }));
+          return;
+        }
+        const m = raw.match(/filename="([^"]+)"/);
+        const fname = m ? m[1] : `file-${nextAttId}`;
+        receivedAttachments.push(fname);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: nextAttId++, name: fname, size: raw.length }));
+        return;
+      }
+      if (req.method === "POST" && u.pathname === "/api/v2/issues/PROJ-55/comments") {
+        receivedCommentBody = raw;
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ id: 777, created: "2026-12-06T07:00:00Z" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+  });
+
+  await new Promise<void>((r) => mockServer.listen(0, "127.0.0.1", r));
+  const addr = mockServer.address() as AddressInfo;
+  const baseOrigin = `http://127.0.0.1:${addr.port}`;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v250-bk-up-"));
+  try {
+    fs.writeFileSync(path.join(tmp, "AC-1.png"), Buffer.from("FAKE_PNG_1"));
+    fs.writeFileSync(path.join(tmp, "demo.mp4"), Buffer.from("FAKE_MP4_1"));
+    fs.writeFileSync(
+      path.join(tmp, "evidence-meta.json"),
+      JSON.stringify({
+        title: "Quick Add Verification",
+        videoFile: "demo.mp4",
+        captures: [{ acId: "AC-1", caption: "Renders 3 chips", passed: true, relativePath: "AC-1.png" }],
+      })
+    );
+    fs.writeFileSync(
+      path.join(tmp, "network-proof.json"),
+      JSON.stringify({
+        environment: {
+          envMode: "fullstack-local",
+          feUrl: "http://localhost:5173",
+          beUrl: "http://localhost:8080",
+          expectedApiOrigin: "http://localhost:8080",
+        },
+        audit: { totalApiCalls: 2, originValid: true, serverErrors: [] },
+      })
+    );
+
+    const target = { spaceHost: "demo.backlog.com", spaceOrigin: "https://demo.backlog.com", issueKey: "PROJ-55" };
+    const res = await uploadEvidenceToBacklog({
+      runDir: tmp,
+      target,
+      apiKey: secretKey,
+      prUrl: "https://github.com/org/repo/pull/88",
+      baseOrigin,
+    });
+
+    assert.equal(res.issueKey, "PROJ-55");
+    assert.equal(res.commentId, 777);
+    assert.equal(res.commentUrl, "https://demo.backlog.com/view/PROJ-55#comment-777");
+    assert.deepEqual(receivedAttachments, ["AC-1.png", "demo.mp4"]);
+    assert.equal(res.uploaded.length, 2);
+
+    const params = new URLSearchParams(receivedCommentBody);
+    assert.deepEqual(params.getAll("attachmentId[]"), ["101", "102"]);
+    assert.match(params.get("content") || "", /Quick Add Verification/);
+    assert.match(params.get("content") || "", /https:\/\/github\.com\/org\/repo\/pull\/88/);
+
+    // Error path must never leak apiKey
+    fs.writeFileSync(path.join(tmp, "AC-2.png"), Buffer.from("FORCE_FAIL_UPLOAD"));
+    await assert.rejects(
+      () => uploadEvidenceToBacklog({ runDir: tmp, target, apiKey: secretKey, baseOrigin }),
+      (err: Error) => !err.message.includes(secretKey) && /HTTP 413/.test(err.message)
+    );
+  } finally {
+    await new Promise<void>((r) => mockServer.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Feature (v2.5.0): GitHub asset parser, PR body merge idempotency, safe cleanup & Console DELETE /api/evidence", async () => {
+  assert.deepEqual(parsePrTarget("my-org/my-repo#789"), { owner: "my-org", name: "my-repo", prNumber: 789 });
+
+  assert.equal(
+    extractGitHubAssetUrl("![AC-1](https://github.com/user-attachments/assets/abc-123-def)"),
+    "https://github.com/user-attachments/assets/abc-123-def"
+  );
+  assert.equal(
+    extractGitHubAssetUrl('<img width="1280" src="https://github.com/user-attachments/assets/img-999" />'),
+    "https://github.com/user-attachments/assets/img-999"
+  );
+  assert.equal(
+    extractGitHubAssetUrl("https://github.com/user-attachments/assets/vid-456\n"),
+    "https://github.com/user-attachments/assets/vid-456"
+  );
+
+  // Idempotent PR body evidence section merge
+  const first = mergePrBodyEvidence("## Summary\nHello", "## AC Verification\nRun 1");
+  assert.match(first, /Run 1/);
+  const second = mergePrBodyEvidence(first, "## AC Verification\nRun 2");
+  assert.match(second, /Run 2/);
+  assert.equal(second.includes("Run 1"), false);
+  assert.equal(second.split("<!-- pr-delivery-evidence:start -->").length - 1, 1);
+
+  // Safe cleanup refuses system/home/cwd/git-repo directories
+  assert.equal(isSafeEvidenceDir(os.homedir()), false);
+  assert.equal(isSafeEvidenceDir(process.cwd()), false);
+  assert.equal(isSafeEvidenceDir(REPO_ROOT), false);
+  assert.throws(() => cleanupEvidenceDir(REPO_ROOT), /Refusing to delete/);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v250-clean-"));
+  const evRoot = path.join(tmp, "evidence");
+  const runDir = path.join(evRoot, "run-ok");
+  const cfgPath = path.join(tmp, "config.json");
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "AC-1.png"), Buffer.from("PNG"));
+  fs.writeFileSync(path.join(runDir, "demo.mp4"), Buffer.from("MP4"));
+  fs.writeFileSync(path.join(runDir, "evidence-table.md"), "| AC-1 |\n");
+
+  const collected = collectEvidenceArtifacts(runDir);
+  const rendered = renderUploadedEvidenceMarkdown({
+    evidence: collected,
+    uploadedUrls: {
+      "AC-1.png": "https://github.com/user-attachments/assets/img-1",
+      "demo.mp4": "https://github.com/user-attachments/assets/vid-1",
+    },
+    backlogCommentUrl: "https://demo.backlog.com/view/PROJ-55#comment-777",
+    target: "github",
+  });
+  assert.match(rendered, /!\[AC-1\]\(https:\/\/github\.com\/user-attachments\/assets\/img-1\)/);
+  assert.match(rendered, /https:\/\/github\.com\/user-attachments\/assets\/vid-1/);
+  assert.match(rendered, /https:\/\/demo\.backlog\.com\/view\/PROJ-55#comment-777/);
+  assert.equal(rendered.includes("drag-and-drop"), false);
+
+  // CLI upload requires at least --ticket or --pr
+  assert.throws(
+    () => execFileSync("node", [CLI, "upload", runDir], { stdio: ["ignore", "pipe", "pipe"] }),
+    /Specify at least one upload destination/
+  );
+
+  // Console DELETE /api/evidence rejects path traversal & cleanly deletes valid run
+  saveConfig({ evidenceRoot: evRoot }, cfgPath);
+  const { server } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${addr.port}`;
+  try {
+    const badDel = await fetch(`${base}/api/evidence`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId: "../etc" }),
+    });
+    assert.equal(badDel.status, 404);
+
+    const okDel = await fetch(`${base}/api/evidence`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId: "run-ok" }),
+    });
+    assert.equal(okDel.status, 200);
+    assert.equal(fs.existsSync(runDir), false);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

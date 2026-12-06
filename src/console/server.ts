@@ -3,11 +3,13 @@
  * Protected against DNS rebinding, cross-site CSRF, and path traversal.
  */
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http, { type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { probeHttp } from "../env-orchestrator.js";
+import { cleanupEvidenceDir } from "../evidence-uploader.js";
 import { listOpenSpecChanges } from "../openspec-bridge.js";
 import { parseUsageLog } from "../usage-log.js";
 import {
@@ -131,6 +133,16 @@ export function listEvidenceRuns(evidenceRoot: string) {
     .slice(0, 30);
 }
 
+export function resolveSafeEvidenceDir(evidenceRoot: string, runId: string | null): string | null {
+  if (!runId) return null;
+  if (runId.includes("..") || runId.includes("/") || runId.includes("\\")) return null;
+  const rootAbs = path.resolve(evidenceRoot);
+  const candidate = path.resolve(rootAbs, runId);
+  if (!candidate.startsWith(rootAbs + path.sep)) return null;
+  if (!fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) return null;
+  return candidate;
+}
+
 export function resolveSafeEvidenceFile(
   evidenceRoot: string,
   runId: string | null,
@@ -250,6 +262,24 @@ export function createConsoleServer({
       if (req.method === "GET" && pathname === "/api/evidence") {
         const cfg = loadConfig(configPath);
         return sendJson(res, 200, { evidenceRoot: cfg.evidenceRoot, runs: listEvidenceRuns(cfg.evidenceRoot) });
+      }
+      if (req.method === "POST" && pathname === "/api/evidence/open") {
+        const body = await readJsonBody<{ runId?: string }>(req);
+        const cfg = loadConfig(configPath);
+        const dir = resolveSafeEvidenceDir(cfg.evidenceRoot, body.runId || null);
+        if (!dir) return sendJson(res, 404, { error: "Evidence run folder not found" });
+        const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+        const child = spawn(opener, [dir], { detached: true, stdio: "ignore" });
+        child.unref();
+        return sendJson(res, 200, { ok: true, dir });
+      }
+      if (req.method === "DELETE" && pathname === "/api/evidence") {
+        const body = await readJsonBody<{ runId?: string }>(req);
+        const cfg = loadConfig(configPath);
+        const dir = resolveSafeEvidenceDir(cfg.evidenceRoot, body.runId || null);
+        if (!dir) return sendJson(res, 404, { error: "Evidence run folder not found" });
+        cleanupEvidenceDir(dir, cfg.evidenceRoot);
+        return sendJson(res, 200, { deleted: true, runId: body.runId });
       }
       if (req.method === "GET" && pathname === "/api/evidence-file") {
         const cfg = loadConfig(configPath);

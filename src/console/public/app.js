@@ -124,6 +124,7 @@ function populateEnvForm() {
     ? "Saved securely (leave blank to keep)"
     : "https://hooks.slack.com/services/... (stored 0600)";
   $("f-backlogSpaceHost").value = state.config.integrations?.backlogSpaceHost || "";
+  $("f-githubAuthState").value = state.config.integrations?.githubAuthState || "";
   const bkInput = $("f-backlogApiKey");
   bkInput.value = "";
   bkInput.placeholder = state.config.integrations?.backlogApiKeySet
@@ -157,6 +158,7 @@ function collectFormIntoConfig() {
     ...(state.config.integrations || {}),
     backlogSpaceHost: $("f-backlogSpaceHost").value.trim(),
     backlogApiKey: $("f-backlogApiKey").value.trim(),
+    githubAuthState: $("f-githubAuthState").value.trim(),
   };
   delete state.config.integrations.clearBacklogApiKey;
 }
@@ -723,6 +725,45 @@ $("btn-copy-table").addEventListener("click", async () => {
   if (!md) return;
   try { await navigator.clipboard.writeText(md); showToast("Copied evidence-table.md!"); }
   catch { showToast("Copy from preview box below.", true); }
+});
+$("btn-open-evidence-folder").addEventListener("click", async () => {
+  const runId = $("evidence-run-select").value;
+  if (!runId) return showToast("No evidence run selected.", true);
+  try {
+    const res = await api("/api/evidence/open", { method: "POST", body: JSON.stringify({ runId }) });
+    showToast(`Opened folder: ${res.dir}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+$("btn-delete-evidence").addEventListener("click", async () => {
+  const runId = $("evidence-run-select").value;
+  if (!runId) return showToast("No evidence run selected.", true);
+  if (!window.confirm(`Delete local evidence run '${runId}' permanently?`)) return;
+  try {
+    await api("/api/evidence", { method: "DELETE", body: JSON.stringify({ runId }) });
+    showToast(`Deleted local evidence run '${runId}'.`);
+    await loadEvidence();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+$("btn-upload-evidence").addEventListener("click", async () => {
+  const runId = $("evidence-run-select").value;
+  if (!runId) return showToast("No evidence run selected.", true);
+  const ticket = $("upload-ticket").value.trim() || $("run-ticket").value.trim();
+  const pr = $("upload-pr").value.trim() || ($("run-repo").value.trim() && $("run-pr").value.trim() ? `${$("run-repo").value.trim()}#${$("run-pr").value.trim()}` : $("run-repo").value.trim());
+  if (!ticket && !pr) {
+    return showToast("Enter a Backlog ticket key/URL and/or GitHub PR URL before uploading.", true);
+  }
+  selectTab($("tab-runner"));
+  await triggerAction("evidence-upload", {
+    runId,
+    ticket,
+    pr,
+    updatePrBody: $("upload-pr-body").checked,
+    cleanup: $("upload-cleanup").checked,
+  });
 });
 
 // Usage Logs

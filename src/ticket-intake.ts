@@ -242,18 +242,99 @@ async function fetchAllBacklogComments(
   return { comments: all, truncated };
 }
 
+const UPLOAD_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".json": "application/json",
+  ".md": "text/markdown",
+  ".srt": "text/plain",
+};
+
+export async function uploadBacklogSpaceAttachment(
+  target: BacklogTarget,
+  apiKey: string,
+  filePath: string,
+  { baseOrigin }: { baseOrigin?: string } = {}
+): Promise<TicketAttachment> {
+  const absPath = path.resolve(filePath);
+  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+    throw new Error(`Attachment file not found: ${absPath}`);
+  }
+  const buf = fs.readFileSync(absPath);
+  const fileName = path.basename(absPath);
+  const ext = path.extname(fileName).toLowerCase();
+  const mime = UPLOAD_MIME_BY_EXT[ext] || "application/octet-stream";
+
+  const origin = baseOrigin || target.spaceOrigin;
+  const apiPath = "/api/v2/space/attachment";
+  const url = new URL(`${origin}${apiPath}`);
+  url.searchParams.set("apiKey", apiKey);
+
+  const form = new FormData();
+  form.append("file", new Blob([buf], { type: mime }), fileName);
+
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: form,
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Backlog upload failed for '${fileName}': ${msg.replaceAll(apiKey, "[REDACTED]")}`);
+  }
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errJson = (await res.json()) as { errors?: Array<{ message: string }> };
+      detail = errJson?.errors?.map((e) => e.message).join("; ") || "";
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new Error(`Backlog API HTTP ${res.status} uploading '${fileName}' on ${apiPath}${detail ? `: ${detail}` : ""}`);
+  }
+
+  const uploaded = (await res.json()) as { id?: number; name?: string; size?: number };
+  if (typeof uploaded.id !== "number") {
+    throw new Error(`Backlog upload did not return attachment ID for '${fileName}'.`);
+  }
+  return {
+    id: uploaded.id,
+    name: uploaded.name || fileName,
+    size: typeof uploaded.size === "number" ? uploaded.size : buf.length,
+  };
+}
+
 export async function postBacklogComment(
   target: BacklogTarget,
   apiKey: string,
-  content: string
+  content: string,
+  { attachmentIds = [], baseOrigin }: { attachmentIds?: number[]; baseOrigin?: string } = {}
 ): Promise<{ id: number | null; created: string; url: string }> {
   const bodyText = String(content || "").trim();
   if (!bodyText) {
     throw new Error("Backlog comment content must not be empty.");
   }
+  const origin = baseOrigin || target.spaceOrigin;
   const apiPath = `/api/v2/issues/${encodeURIComponent(target.issueKey)}/comments`;
-  const url = new URL(`${target.spaceOrigin}${apiPath}`);
+  const url = new URL(`${origin}${apiPath}`);
   url.searchParams.set("apiKey", apiKey);
+
+  const formBody = new URLSearchParams();
+  formBody.set("content", bodyText);
+  for (const id of attachmentIds) {
+    if (Number.isInteger(id) && id > 0) {
+      formBody.append("attachmentId[]", String(id));
+    }
+  }
 
   let res: Response;
   try {
@@ -263,11 +344,12 @@ export async function postBacklogComment(
         Accept: "application/json",
         "Content-Type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ content: bodyText }).toString(),
+      body: formBody.toString(),
       signal: AbortSignal.timeout(15000),
     });
   } catch (err) {
-    throw new Error(`Backlog request failed for ${apiPath}: ${err instanceof Error ? err.message : String(err)}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Backlog request failed for ${apiPath}: ${msg.replaceAll(apiKey, "[REDACTED]")}`);
   }
 
   if (!res.ok) {

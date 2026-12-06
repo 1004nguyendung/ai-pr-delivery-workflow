@@ -14,6 +14,15 @@ import { defaultEvidenceRoot, getActiveProfile, loadConfig } from "./console/con
 import { startConsoleServer } from "./console/server.js";
 import { EnvOrchestrator, type ValidatedEnvConfig } from "./env-orchestrator.js";
 import {
+  cleanupEvidenceDir,
+  collectEvidenceArtifacts,
+  postEvidenceToGitHubPr,
+  renderUploadedEvidenceMarkdown,
+  uploadEvidenceToBacklog,
+  uploadFilesToGitHubPrViaPlaywright,
+  type BacklogEvidenceUploadResult,
+} from "./evidence-uploader.js";
+import {
   archiveOpenSpecChange,
   initOpenSpecLocal,
   listOpenSpecChanges,
@@ -52,8 +61,13 @@ const CLI_OPTIONS = {
   "allow-failed-ac": { type: "boolean", default: false },
   "skip-specs": { type: "boolean", default: false },
   resolve: { type: "boolean", default: false },
+  "update-pr-body": { type: "boolean", default: false },
+  cleanup: { type: "boolean", default: false },
   "env-mode": { type: "string" },
   "ignore-origin": { type: "string" },
+  ticket: { type: "string" },
+  pr: { type: "string" },
+  "github-auth": { type: "string" },
   url: { type: "string" },
   "fe-url": { type: "string" },
   "be-url": { type: "string" },
@@ -99,8 +113,13 @@ type CliFlags = {
   "allow-failed-ac"?: boolean;
   "skip-specs"?: boolean;
   resolve?: boolean;
+  "update-pr-body"?: boolean;
+  cleanup?: boolean;
   "env-mode"?: string;
   "ignore-origin"?: string;
+  ticket?: string;
+  pr?: string;
+  "github-auth"?: string;
   url?: string;
   "fe-url"?: string;
   "be-url"?: string;
@@ -151,6 +170,8 @@ Usage:
     [--fe-cmd "<cmd>" --fe-cwd <dir>] [--be-cmd "<cmd>" --be-cwd <dir>] \\
     [--storage-state <site.auth.json>] [--ignore-origin <csv-origins>] \\
     [--require-api-calls] [--allow-5xx] [--allow-failed-ac] [--auto-log-task <ref>] [--out-dir <dir>] [--headed]
+  pr-delivery upload <evidence-dir> [--ticket <BACKLOG_URL | KEY>] [--pr <PR_URL | owner/repo#num>] \\
+    [--github-auth <github.auth.json>] [--update-pr-body] [--cleanup] [--headed] [--json]
   pr-delivery openspec <list|validate|scaffold|init-local|archive> [changeId] [--project <dir>] [--out <verify.mjs>] [--skip-specs] [--json]
   pr-delivery scaffold <spec.md> --out <verify.mjs>
   pr-delivery auth-save --url <login-url> --out <site.auth.json>
@@ -613,6 +634,144 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   }
 }
 
+async function cmdUpload(positional: string[], flags: CliFlags): Promise<void> {
+  const runDir = positional[0];
+  if (!runDir) {
+    throw new Error(
+      "Usage: pr-delivery upload <evidence-dir> [--ticket <BACKLOG_URL|KEY>] [--pr <PR_URL|owner/repo#num>] [--github-auth <path>] [--update-pr-body] [--cleanup]"
+    );
+  }
+  const ticketRef = String(flags.ticket || "").trim();
+  const prRef = String(flags.pr || "").trim();
+  if (!ticketRef && !prRef) {
+    throw new Error("Specify at least one upload destination: --ticket <BACKLOG_URL|KEY> and/or --pr <PR_URL|owner/repo#num>.");
+  }
+
+  const cfg = loadConfig();
+  const evidence = collectEvidenceArtifacts(runDir);
+  const prTarget = prRef ? parsePrTarget(prRef) : null;
+  const prUrl = prTarget
+    ? `https://${prTarget.hostname || "github.com"}/${prTarget.owner}/${prTarget.name}/pull/${prTarget.prNumber}`
+    : "";
+
+  let backlogResult: BacklogEvidenceUploadResult | null = null;
+  if (ticketRef) {
+    const target = parseBacklogTarget(ticketRef, flags.space || cfg.integrations?.backlogSpaceHost);
+    const apiKey = resolveBacklogApiKey(cfg);
+    if (!flags.json) {
+      console.log(`[PHASE] Uploading evidence attachments to Backlog ticket ${target.issueKey}`);
+    }
+    backlogResult = await uploadEvidenceToBacklog({
+      runDir: evidence.runDir,
+      target,
+      apiKey,
+      prUrl,
+    });
+    if (!flags.json) {
+      console.log(
+        `[OK] Backlog uploaded ${backlogResult.uploaded.length} file(s) -> ${backlogResult.commentUrl}`
+      );
+      for (const s of backlogResult.skipped) {
+        console.log(`[WARN] Backlog skipped ${s.file}: ${s.reason}`);
+      }
+    }
+  }
+
+  let githubResult: {
+    prUrl: string;
+    mode: "comment" | "pr-body";
+    uploadedCount: number;
+    uploadedUrls: Record<string, string>;
+    skipped: Array<{ file: string; reason: string }>;
+    output: string;
+  } | null = null;
+
+  if (prTarget) {
+    const explicitAuth = String(flags["github-auth"] || "").trim();
+    const configuredAuth = String(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState || "").trim();
+    const authPath = explicitAuth || (configuredAuth && fs.existsSync(configuredAuth) ? configuredAuth : "");
+
+    let uploadedUrls: Record<string, string> = {};
+    let skipped: Array<{ file: string; reason: string }> = [];
+
+    if (authPath) {
+      const filesToUpload = [...evidence.screenshots, ...(evidence.videoFile ? [evidence.videoFile] : [])];
+      if (!flags.json) {
+        console.log(`[PHASE] Uploading ${filesToUpload.length} inline asset(s) to GitHub PR ${prUrl}`);
+      }
+      const assetRes = await uploadFilesToGitHubPrViaPlaywright({
+        prUrl,
+        runDir: evidence.runDir,
+        files: filesToUpload,
+        storageStatePath: authPath,
+        headed: Boolean(flags.headed),
+      });
+      uploadedUrls = assetRes.uploadedUrls;
+      skipped = assetRes.skipped;
+      if (!flags.json) {
+        console.log(`[OK] GitHub uploaded ${Object.keys(uploadedUrls).length} inline asset(s)`);
+        for (const s of skipped) {
+          console.log(`[WARN] GitHub skipped ${s.file}: ${s.reason}`);
+        }
+      }
+    }
+
+    const prMarkdown = renderUploadedEvidenceMarkdown({
+      evidence,
+      uploadedUrls,
+      backlogCommentUrl: backlogResult?.commentUrl || "",
+      target: "github",
+    });
+
+    if (!flags.cleanup) {
+      fs.writeFileSync(path.join(evidence.runDir, "evidence-table.md"), prMarkdown, "utf-8");
+    }
+
+    if (!flags.json) {
+      console.log(
+        `[PHASE] Posting evidence table to GitHub PR ${prTarget.owner}/${prTarget.name}#${prTarget.prNumber} (${flags["update-pr-body"] ? "pr-body" : "comment"})`
+      );
+    }
+    const posted = postEvidenceToGitHubPr({
+      prTarget,
+      markdown: prMarkdown,
+      updatePrBody: Boolean(flags["update-pr-body"]),
+    });
+    githubResult = {
+      prUrl,
+      mode: posted.mode,
+      uploadedCount: Object.keys(uploadedUrls).length,
+      uploadedUrls,
+      skipped,
+      output: posted.output,
+    };
+  }
+
+  let cleanedUp = false;
+  if (flags.cleanup) {
+    if (!flags.json) {
+      console.log(`[PHASE] Cleaning up local evidence folder ${evidence.runDir}`);
+    }
+    cleanupEvidenceDir(evidence.runDir, cfg.evidenceRoot);
+    cleanedUp = true;
+  }
+
+  const summary = {
+    runDir: evidence.runDir,
+    backlog: backlogResult,
+    github: githubResult,
+    cleanedUp,
+  };
+
+  if (flags.json) {
+    console.log(JSON.stringify(summary, null, 2));
+  } else {
+    console.log(`[PASS] Evidence upload completed${cleanedUp ? " and local folder cleaned up" : ""}!`);
+    if (backlogResult) console.log("  Backlog:", backlogResult.commentUrl);
+    if (githubResult) console.log("  GitHub PR:", githubResult.output || githubResult.prUrl);
+  }
+}
+
 export async function runCli(argv = process.argv.slice(2)): Promise<void> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -638,6 +797,7 @@ export async function runCli(argv = process.argv.slice(2)): Promise<void> {
   if (cmd === "scaffold") return cmdScaffold(rest, flags);
   if (cmd === "auth-save") return cmdAuthSave(flags);
   if (cmd === "verify") return cmdVerify(rest, flags);
+  if (cmd === "upload") return cmdUpload(rest, flags);
   if (cmd === "console") {
     const rawPort = flags.port ?? process.env.PORT ?? "4310";
     const port = Number(rawPort);
