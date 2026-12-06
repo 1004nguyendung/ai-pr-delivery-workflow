@@ -4,107 +4,49 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { Page } from "playwright-core";
-import { fileURLToPath } from "node:url";
 
-import { hasAuthStateProgressed, isLoginPageUrl, writeFileAtomicSync } from "../src/cli.js";
 import {
   createDefaultConfig,
-  expandHomePath,
-  loadConfig,
-  redactConfigForClient,
-  resolveProfileApp,
-  resolveProfileApps,
-  resolveProfileProjectDir,
   saveConfig,
   validateAndNormalizeConfig,
 } from "../src/console/config-store.js";
-import { detectProjectTestCommand, JobRunner } from "../src/console/runner.js";
+import { JobRunner } from "../src/console/runner.js";
 import {
-  closeServerGracefully,
   createConsoleServer,
   isAllowedLocalRequest,
   listEvidenceRuns,
-  resolveSafeEvidenceFile,
 } from "../src/console/server.js";
 import {
   allocateFreePort,
-  auditNetworkOrigin,
   EnvOrchestrator,
   inspectPortOwners,
-  isCwdMatchingTarget,
-  isLocalUrl,
-  isStaticAssetFetch,
-  isWindowsCommandLineMatchingCwd,
-  recommendEnvMode,
   validateEnvConfig,
 } from "../src/env-orchestrator.js";
+import { renderUploadedEvidenceMarkdown } from "../src/evidence-uploader.js";
+import { initOpenSpecLocal } from "../src/openspec-bridge.js";
+import { isValidBacklogHost } from "../src/ticket-intake.js";
 import {
-  cleanupEvidenceDir,
-  collectEvidenceArtifacts,
-  evaluateUploadCleanupSafety,
-  extractGitHubAssetUrl,
-  filterGitHubUploadableFiles,
-  isGitHubAssetUploading,
-  isSafeEvidenceDir,
-  mergePrBodyEvidence,
-  renderUploadedEvidenceMarkdown,
-  uploadEvidenceToBacklog,
-} from "../src/evidence-uploader.js";
-import {
-  archiveOpenSpecChange,
-  initOpenSpecLocal,
-  listOpenSpecChanges,
-  scaffoldFromOpenSpecChange,
-  validateOpenSpec,
-} from "../src/openspec-bridge.js";
-import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.js";
-import {
-  evaluatePrGates,
-  extractReviewThreads,
-  formatPrReport,
-  hasScreenshotEvidence,
-  isBotComment,
-  parsePrTarget,
-  parseRepo,
-  type GraphqlCheckContext,
-  type GraphqlPrPayload,
-  type GraphqlReviewThread,
+evaluatePrGates,
+hasScreenshotEvidence,
+isBotComment
 } from "../src/pr-intake.js";
-import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.js";
+import { scanDirectory,scanStagedDiff } from "../src/security-scan.js";
 import {
-  downloadBacklogAttachments,
-  fetchBacklogTicket,
-  formatTicketMarkdown,
-  isValidBacklogHost,
-  parseBacklogTarget,
-  sanitizeAttachmentFilename,
-} from "../src/ticket-intake.js";
-import {
-  appendUsageLog,
-  formatLogRow,
-  parseUsageLog,
-  splitMarkdownRow,
-  validateLogEntry,
+appendUsageLog,
+parseUsageLog
 } from "../src/usage-log.js";
 import {
-  buildEvidenceTableMarkdown,
-  buildSrt,
-  formatSrtTime,
-  loadRemappedStorageState,
-  sanitizeNavigationUrl,
-  resolveAppRouteUrl,
-  sanitizeNetworkEntry,
-  VisualVerifyDriver,
+resolveAppRouteUrl,
+VisualVerifyDriver
 } from "../src/visual-driver.js";
-import { CLI, INSTALL_PS1, INSTALL_SH, makePr, REPO_ROOT, SAMPLE_SPEC } from "./helpers.js";
+import { makePr,REPO_ROOT } from "./helpers.js";
 
 test("Hardening: Console cross-port CSRF block, process.execPath runner, bot-comment/badge PR guard, .env templates & honest KPI logs", async () => {
   // 1. Console Origin port guard & Sec-Fetch-Site same-site/cross-site guard
@@ -473,6 +415,57 @@ test("Hardening Pass 2: _spawn cwd guard, persistent isolated auth-save, switchA
       excludeContent.includes("/apps/advertiser/openspec/"),
       `Expected anchored monorepo exclude rule, got:\n${excludeContent}`
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Hardening Pass 3: run-tests blocks unknown external repo, strict Backlog host & webhook URL validation, single-app storageState & idempotent Stop", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hardening-p3-"));
+  try {
+    // 1. External repo without detectable test runner MUST throw [BLOCKED] instead of running workflow self-tests
+    const emptyExternalRepo = path.join(tmp, "external-repo-no-tests");
+    fs.mkdirSync(emptyExternalRepo, { recursive: true });
+    const runner = new JobRunner({ repoRoot: REPO_ROOT });
+    const cfg = createDefaultConfig();
+    cfg.profiles[0].feCwd = emptyExternalRepo;
+    assert.throws(
+      () => runner.buildCommand("run-tests", { repoLayer: "fe" }, cfg, cfg.profiles[0]),
+      /Could not auto-detect a test command/
+    );
+
+    // 2. Strict Backlog host validation rejects malformed subdomains
+    assert.equal(isValidBacklogHost("my-team.backlog.com"), true);
+    assert.equal(isValidBacklogHost("acme123.backlog.jp"), true);
+    assert.equal(isValidBacklogHost("corp.backlogtool.com"), true);
+    for (const bad of ["..backlog.com", "my team.backlog.com", "a.b.backlog.com", "backlog.com", "-bad.backlog.com"]) {
+      assert.equal(isValidBacklogHost(bad), false, `Expected invalid Backlog host '${bad}' to be rejected`);
+    }
+
+    // 3. webhookUrl validation rejects non-URL / non-HTTP(S) strings
+    assert.throws(() => validateAndNormalizeConfig({ webhookUrl: "not-a-valid-url" }), /Invalid Slack webhook URL/);
+    assert.throws(() => validateAndNormalizeConfig({ webhookUrl: "ftp://hooks.slack.com/services/a/b/c" }), /Invalid Slack webhook URL protocol/);
+    assert.equal(
+      validateAndNormalizeConfig({ webhookUrl: "https://hooks.slack.com/services/T1/B2/C3" }).webhookUrl,
+      "https://hooks.slack.com/services/T1/B2/C3"
+    );
+
+    // 4. validateEnvConfig preserves storageState for single-app default portal
+    const validatedSingle = validateEnvConfig({
+      envMode: "deployed",
+      feUrl: "https://portal.example.com",
+      storageState: "/tmp/custom.auth.json",
+    });
+    assert.equal(validatedSingle.apps?.default?.storageState, "/tmp/custom.auth.json");
+
+    // 5. Double-clicking Stop on a running job is idempotent (only 1 SIGTERM log emitted)
+    cfg.profiles[0].feTestCmd = `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`;
+    const started = runner.startJob("run-tests", { repoLayer: "fe" }, cfg, cfg.profiles[0]);
+    runner.stopJob(started.id, 1500);
+    const secondStop = runner.stopJob(started.id, 1500);
+    const sigtermLogs = (secondStop?.logs || []).filter((l) => l.line.includes("[STOP] Sent SIGTERM"));
+    assert.equal(sigtermLogs.length, 1, "Double Stop must NOT send duplicate SIGTERM signals");
+    await runner.stopAllRunningJobsAsync(1500);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

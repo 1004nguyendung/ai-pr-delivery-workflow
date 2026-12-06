@@ -4,106 +4,58 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { hasAuthStateProgressed, isLoginPageUrl, writeFileAtomicSync } from "../src/cli.js";
 import {
-  createDefaultConfig,
-  expandHomePath,
-  loadConfig,
-  redactConfigForClient,
-  resolveProfileApp,
-  resolveProfileApps,
-  resolveProfileProjectDir,
-  saveConfig,
-  validateAndNormalizeConfig,
+expandHomePath,
+redactConfigForClient,
+saveConfig,
+validateAndNormalizeConfig
 } from "../src/console/config-store.js";
-import { detectProjectTestCommand, JobRunner } from "../src/console/runner.js";
 import {
-  closeServerGracefully,
-  createConsoleServer,
-  isAllowedLocalRequest,
-  listEvidenceRuns,
-  resolveSafeEvidenceFile,
+closeServerGracefully,
+createConsoleServer
 } from "../src/console/server.js";
 import {
-  allocateFreePort,
-  auditNetworkOrigin,
-  EnvOrchestrator,
-  inspectPortOwners,
-  isCwdMatchingTarget,
-  isLocalUrl,
-  isStaticAssetFetch,
-  isWindowsCommandLineMatchingCwd,
-  recommendEnvMode,
-  validateEnvConfig,
-} from "../src/env-orchestrator.js";
-import {
-  cleanupEvidenceDir,
-  collectEvidenceArtifacts,
-  evaluateUploadCleanupSafety,
-  extractGitHubAssetUrl,
-  filterGitHubUploadableFiles,
-  isGitHubAssetUploading,
-  isSafeEvidenceDir,
-  mergePrBodyEvidence,
-  renderUploadedEvidenceMarkdown,
-  uploadEvidenceToBacklog,
+cleanupEvidenceDir,
+collectEvidenceArtifacts,
+evaluateUploadCleanupSafety,
+extractGitHubAssetUrl,
+filterGitHubUploadableFiles,
+isGitHubAssetUploading,
+isSafeEvidenceDir,
+mergePrBodyEvidence,
+renderUploadedEvidenceMarkdown,
+uploadEvidenceToBacklog,
 } from "../src/evidence-uploader.js";
+import { parseOpenSpec } from "../src/openspec-parser.js";
 import {
-  archiveOpenSpecChange,
-  initOpenSpecLocal,
-  listOpenSpecChanges,
-  scaffoldFromOpenSpecChange,
-  validateOpenSpec,
-} from "../src/openspec-bridge.js";
-import { parseOpenSpec, renderVisualVerifyScript } from "../src/openspec-parser.js";
-import {
-  evaluatePrGates,
-  extractReviewThreads,
-  formatPrReport,
-  hasScreenshotEvidence,
-  isBotComment,
-  parsePrTarget,
-  parseRepo,
-  type GraphqlCheckContext,
-  type GraphqlPrPayload,
-  type GraphqlReviewThread,
+evaluatePrGates,
+extractReviewThreads,
+formatPrReport,
+parsePrTarget,
+parseRepo,
+type GraphqlReviewThread
 } from "../src/pr-intake.js";
-import { scanDirectory, scanStagedDiff, scanTextForSecrets } from "../src/security-scan.js";
+import { scanDirectory,scanStagedDiff } from "../src/security-scan.js";
 import {
-  downloadBacklogAttachments,
-  fetchBacklogTicket,
-  formatTicketMarkdown,
-  isValidBacklogHost,
-  parseBacklogTarget,
-  sanitizeAttachmentFilename,
+downloadBacklogAttachments,
+fetchBacklogTicket,
+formatTicketMarkdown,
+isValidBacklogHost,
+parseBacklogTarget,
+sanitizeAttachmentFilename,
 } from "../src/ticket-intake.js";
 import {
-  appendUsageLog,
-  formatLogRow,
-  parseUsageLog,
-  splitMarkdownRow,
-  validateLogEntry,
-} from "../src/usage-log.js";
-import {
-  buildEvidenceTableMarkdown,
-  buildSrt,
-  formatSrtTime,
-  loadRemappedStorageState,
-  sanitizeNavigationUrl,
-  resolveAppRouteUrl,
-  sanitizeNetworkEntry,
-  VisualVerifyDriver,
+buildEvidenceTableMarkdown
 } from "../src/visual-driver.js";
-import { CLI, INSTALL_PS1, INSTALL_SH, makePr, REPO_ROOT, SAMPLE_SPEC } from "./helpers.js";
+import { CLI,INSTALL_PS1,INSTALL_SH,makePr,REPO_ROOT } from "./helpers.js";
 
 test("PR Intake: validates repo format, full GitHub PR URLs, and evaluates FE/BE gates accurately", () => {
   assert.deepEqual(parseRepo("owner/repo"), { owner: "owner", name: "repo" });

@@ -7,7 +7,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ALLOWED_BACKLOG_SUFFIXES = [".backlog.com", ".backlog.jp", ".backlogtool.com"] as const;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 export interface BacklogTarget {
@@ -93,9 +92,11 @@ interface BacklogApiComment {
   changeLog?: Array<{ field: string; originalValue?: string | null; newValue?: string | null }>;
 }
 
+const BACKLOG_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:backlog\.com|backlog\.jp|backlogtool\.com)$/;
+
 export function isValidBacklogHost(hostname: string): boolean {
   const h = String(hostname || "").trim().toLowerCase();
-  return ALLOWED_BACKLOG_SUFFIXES.some((s) => h.endsWith(s) && h.length > s.length);
+  return BACKLOG_HOST_RE.test(h);
 }
 
 export function parseBacklogTarget(rawInput: string | undefined, defaultSpaceHost = ""): BacklogTarget {
@@ -152,7 +153,7 @@ export function resolveBacklogApiKey(config?: { integrations?: { backlogApiKey?:
   const key = String(process.env.BACKLOG_API_KEY || config?.integrations?.backlogApiKey || "").trim();
   if (!key) {
     throw new Error(
-      "Missing Backlog API key. Set BACKLOG_API_KEY env var or save it in ~/.pr-delivery-config.json (via Console Realtime Env -> Advanced Settings)."
+      "Missing Backlog API key. Set BACKLOG_API_KEY env var or save it in ~/.pr-delivery-config.json (via Console Apps & Env -> Integrations, Credentials & Storage)."
     );
   }
   return key;

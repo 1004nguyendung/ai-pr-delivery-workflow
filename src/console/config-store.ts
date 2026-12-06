@@ -226,13 +226,25 @@ export function validateAndNormalizeConfig(raw: Partial<DeliveryConfig> | undefi
     seen.add(p.id);
     profiles.push(p);
   }
+  const rawWebhook = String(raw?.webhookUrl || "").trim();
+  if (rawWebhook) {
+    let parsedWh: URL;
+    try {
+      parsedWh = new URL(rawWebhook);
+    } catch {
+      throw new Error(`Invalid Slack webhook URL '${rawWebhook}'. Expected a valid https:// or http:// URL.`);
+    }
+    if (!["https:", "http:"].includes(parsedWh.protocol)) {
+      throw new Error(`Invalid Slack webhook URL protocol '${parsedWh.protocol}'. Expected https:// or http://.`);
+    }
+  }
   const activeProfileId = raw?.activeProfileId && seen.has(raw.activeProfileId) ? raw.activeProfileId : profiles[0].id;
   return {
     version: 1,
     activeProfileId,
     evidenceRoot: expandHomePath(raw?.evidenceRoot) || fallback.evidenceRoot,
     usageLogFile: expandHomePath(raw?.usageLogFile) || fallback.usageLogFile,
-    webhookUrl: String(raw?.webhookUrl || "").trim(),
+    webhookUrl: rawWebhook,
     integrations: {
       backlogSpaceHost: String(raw?.integrations?.backlogSpaceHost || "")
         .trim()

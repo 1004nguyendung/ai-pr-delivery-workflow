@@ -12,6 +12,13 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.7.1` — 2026-12-06 (Pass 3 Hardening: External `run-tests` Guard, `noUnusedLocals`, `--storage-state` Preservation & Strict Input Validation)
+- `src/console/runner-commands.ts`: Blocked external repositories with no auto-detected test runner from silently falling back to workflow self-tests (`[BLOCKED] Could not auto-detect a test command...`).
+- `tsconfig.json` & `tests/*.test.ts`: Enabled `"noUnusedLocals": true` and pruned all unused imports across every split test suite.
+- `src/commands/verify.ts` & `src/env-orchestrator.ts`: Propagated explicit CLI `--storage-state` overrides into `apps[0]` / single-app `default` metadata so `switchApp()` round-trips preserve the override.
+- `src/ticket-intake.ts` & `src/console/config-store.ts`: Tightened `isValidBacklogHost()` to RFC-valid single-label subdomains, updated stale Console tab error copy, and validated `webhookUrl` as valid `http(s)://`.
+- `src/console/runner.ts` & `src/console/public/js/env-tab.js`: Made double-click `Stop` idempotent (`job.status !== "running"` guard) and prevented `Clear` credential buttons from silently saving unrelated unsaved edits.
+
 ### `v2.7.0` — 2026-12-06 (Modular Clean-Code Architecture, Console Cross-Port CSRF Guard, Honest KPIs & Deep Hardening)
 - **Modular Clean-Code Refactoring (Zero God-Files & DRY Consolidation):**
   - Extracted shared `src/utils/` (`fs-utils.ts`, `process-utils.ts`) to eliminate duplicate atomic file writes, canonical realpath logic, and POSIX/Windows process-group termination across `cli.ts`, `config-store.ts`, `security-scan.ts`, `env-orchestrator.ts`, and `runner.ts`.

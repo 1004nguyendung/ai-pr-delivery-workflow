@@ -368,6 +368,11 @@ const ACTION_BUILDERS: Record<JobAction, ActionCommandBuilder> = {
         shell: true,
       };
     }
+    if (isExternalRepo) {
+      throw new Error(
+        `[BLOCKED] Could not auto-detect a test command in '${targetDir}'. Set Test Command in Apps & Env instead of falling back to workflow self-tests.`
+      );
+    }
     const yarnCmd = process.platform === "win32" ? "yarn.cmd" : "yarn";
     return {
       cmd: yarnCmd,

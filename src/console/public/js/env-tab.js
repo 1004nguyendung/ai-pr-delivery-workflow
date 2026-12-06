@@ -365,8 +365,11 @@ export function initEnvTab() {
   });
 
   $("btn-clear-backlog-key").addEventListener("click", async () => {
+    if (state.envDirty) {
+      showToast("Save or discard pending edits before clearing saved credentials.", true);
+      return;
+    }
     try {
-      collectFormIntoConfig();
       state.config.integrations.backlogApiKey = "";
       state.config.integrations.clearBacklogApiKey = true;
       await persistConfig("Cleared Backlog API key.");
@@ -376,8 +379,11 @@ export function initEnvTab() {
   });
 
   $("btn-clear-webhook").addEventListener("click", async () => {
+    if (state.envDirty) {
+      showToast("Save or discard pending edits before clearing saved credentials.", true);
+      return;
+    }
     try {
-      collectFormIntoConfig();
       state.config.webhookUrl = "";
       state.config.clearWebhookUrl = true;
       await persistConfig("Cleared Slack webhook URL.");

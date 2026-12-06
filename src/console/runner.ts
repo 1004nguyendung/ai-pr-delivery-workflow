@@ -341,7 +341,7 @@ export class JobRunner {
     graceMs: number,
     keepAlive: boolean
   ): { child: ChildProcess | null; killTimer: ReturnType<typeof setTimeout> | null } {
-    if (!job.child || !isProcessGroupAlive(job.child)) {
+    if (job.status !== "running" || !job.child || !isProcessGroupAlive(job.child)) {
       return { child: null, killTimer: null };
     }
     const child = job.child;

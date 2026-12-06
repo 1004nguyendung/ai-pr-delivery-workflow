@@ -115,6 +115,11 @@ export async function cmdVerify(positional: string[], flags: CliFlags): Promise<
     }
   }
 
+  const explicitStorageState = expandHomePath(flags["storage-state"]);
+  if (explicitStorageState && resolvedAppInputs.length > 0) {
+    resolvedAppInputs[0] = { ...resolvedAppInputs[0], storageState: explicitStorageState };
+  }
+
   const inheritProfileBackend = requestedAppIds.length > 0 || Boolean(flags.profile);
   const effectiveBeUrl = flags["be-url"] || (inheritProfileBackend ? activeProfile?.beUrl : undefined);
   const effectiveBeHealthUrl = flags["be-health-url"] || (inheritProfileBackend ? activeProfile?.beHealthUrl : undefined);
@@ -135,6 +140,7 @@ export async function cmdVerify(positional: string[], flags: CliFlags): Promise<
     feCwd: flags["fe-cwd"] ? expandHomePath(flags["fe-cwd"]) : undefined,
     beCmd: effectiveBeCmd,
     beCwd: effectiveBeCwd,
+    ...(explicitStorageState ? { storageState: explicitStorageState } : {}),
     ...(resolvedAppInputs.length > 0 ? { apps: resolvedAppInputs } : {}),
     portPolicy: flags["port-policy"] || (inheritProfileBackend ? activeProfile?.portPolicy : undefined) || "strict",
     allowForeignPort: Boolean(flags["allow-foreign-port"]),

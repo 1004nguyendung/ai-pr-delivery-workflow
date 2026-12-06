@@ -52,6 +52,7 @@ export interface EnvConfigInput {
   feCwd?: string;
   beCmd?: string;
   beCwd?: string;
+  storageState?: string;
   apps?: EnvAppInput[];
   portPolicy?: PortPolicy | string;
   allowForeignPort?: boolean;
@@ -116,7 +117,7 @@ export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
     Array.isArray(cfg.apps) && cfg.apps.length > 0
       ? cfg.apps
       : cfg.feUrl
-        ? [{ id: "default", url: cfg.feUrl, healthUrl: cfg.feHealthUrl, cmd: cfg.feCmd, cwd: cfg.feCwd }]
+        ? [{ id: "default", url: cfg.feUrl, healthUrl: cfg.feHealthUrl, cmd: cfg.feCmd, cwd: cfg.feCwd, storageState: cfg.storageState }]
         : [];
 
   if (normalizedApps.length === 0) {
@@ -434,6 +435,7 @@ export class EnvOrchestrator {
               healthUrl: this.rawCfg.feHealthUrl,
               cmd: this.rawCfg.feCmd,
               cwd: this.rawCfg.feCwd,
+              ...(this.rawCfg.storageState ? { storageState: this.rawCfg.storageState } : {}),
             },
           ];
 
