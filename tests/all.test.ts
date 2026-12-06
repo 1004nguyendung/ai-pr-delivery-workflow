@@ -2868,10 +2868,8 @@ test("Regression (v2.6.2): Loopback cookie domain remap, exception-safe prepare(
       feCwd: tmp,
     });
     await assert.rejects(() => partialFailOrch.prepare(), /exited early \(code=3/);
-    // Even WITHOUT calling partialFailOrch.teardown(), BE port MUST already be released!
-    if (process.platform !== "win32") {
-      assert.deepEqual(inspectPortOwners(bePort), [], "prepare() must auto-teardown BE if FE fails to boot");
-    }
+    // Even WITHOUT calling partialFailOrch.teardown(), BE port MUST already be released (on POSIX & Windows)!
+    assert.deepEqual(inspectPortOwners(bePort), [], "prepare() must auto-teardown BE if FE fails to boot");
 
     // 4. Console POST /api/jobs/run rejects unknown profileId & POST /api/health-check respects live body.beUrl override
     const liveBe = http.createServer((_, res) => {

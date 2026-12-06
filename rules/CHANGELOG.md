@@ -12,6 +12,10 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.4` — 2026-12-06 (Windows Process-Tree Teardown Fix Caught by Live Windows CI)
+- `src/env-orchestrator.ts` & `src/console/runner.ts`: Fixed Windows child-process leak caught by `windows-latest` CI — calling `child.kill("SIGTERM")` on `cmd.exe` shell children killed only `cmd.exe` and orphaned grandchild servers (leaving ports bound and locking directories with `EBUSY`). On `win32`, `teardown()` and `_stopJobInternal()` now always tree-kill via `taskkill /PID <pid> /T /F` so zero ports/processes leak.
+- `tests/all.test.ts`: Enabled `inspectPortOwners(bePort)` zero-leak assertion on Windows as well as POSIX.
+
 ### `v2.6.3` — 2026-12-06 (Cross-Platform CI Matrix: Linux + Windows `install.ps1` + Real Playwright Multi-App E2E, Refreshed Docs/Assets)
 - **Automated Playwright E2E Suite & 3-Job GitHub Actions CI (`.github/workflows/ci.yml`, `tests/e2e-playwright.mjs`):**
   - Promoted real browser E2E coverage into `yarn test:e2e` (`tests/e2e-playwright.mjs`): (1) real 3-server Multi-App verification (`backend` + `advertiser` + `publisher` on ephemeral ports with remapped `localhost` cookies & `localStorage`, `driver.switchApp()` isolation, and 0 leaked PIDs) and (2) live Delivery Console UI smoke test across all 4 tabs (0 console/page errors, 0 horizontal overflow, 0 `AI` text, Discard-edits safety).

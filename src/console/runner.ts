@@ -814,8 +814,11 @@ export class JobRunner {
       try {
         if (process.platform !== "win32" && child.pid) {
           process.kill(-child.pid, signal);
-        } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
-          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        } else if (process.platform === "win32" && child.pid) {
+          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            timeout: 5000,
+          });
         } else {
           child.kill(signal);
         }

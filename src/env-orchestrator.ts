@@ -905,8 +905,13 @@ export class EnvOrchestrator {
       try {
         if (process.platform !== "win32" && child.pid) {
           process.kill(-child.pid, signal);
-        } else if (process.platform === "win32" && child.pid && signal === "SIGKILL") {
-          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        } else if (process.platform === "win32" && child.pid) {
+          // On Windows, child.kill("SIGTERM") terminates cmd.exe immediately and orphans
+          // grandchild servers; always tree-kill via taskkill /T /F so no ports leak.
+          execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            timeout: 5000,
+          });
         } else {
           child.kill(signal);
         }
