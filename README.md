@@ -65,8 +65,8 @@ flowchart LR
 ### Mẫu ảnh tự động đóng khung `[AC-1] ✓` trực tiếp trên UI thật
 ![Auto DOM-Boxed AC Evidence Screenshot](docs/assets/visual-verify-ac.png)
 
-### Realtime Env Settings (4 ô cốt lõi + Backlog API Key lưu `0600` ngoài Git, che mask)
-![Realtime Environment & Project Profiles](docs/assets/console-env.png)
+### Apps & Env — Multi-App Registry, Backend & Port Conflict Policy (lưu `0600` ngoài Git, che mask)
+![Apps & Environments — Multi-App Registry & Port Conflict Policy](docs/assets/console-env.png)
 
 ---
 
@@ -144,6 +144,7 @@ Mở repo project của bạn (`frontend-repo` hoặc `backend-repo`), mở chat
 | Mở Local Control Console (`127.0.0.1:4310`) | `yarn console` *(hoặc `node bin/pr-delivery.mjs console`)* |
 | Typecheck strict & build TypeScript (`src/` → `dist/`) | `yarn typecheck` · `yarn build` |
 | Chạy toàn bộ 40 bộ test tự động | `yarn test` |
+| Chạy Real Playwright E2E (3-server Multi-App + Console UI) | `yarn test:e2e` |
 | Chạy self-test full-stack local (2 HTTP server thật) | `yarn demo` |
 | Fetch / tải attachments / comment Backlog ticket | `pr-delivery ticket <BACKLOG_URL \| ISSUE_KEY> [--attachments-dir <dir>] [--comment "<text>"]` |
 | Audit GitHub PR (GraphQL `reviewThreads` + CI gates) | `pr-delivery intake <PR_URL> --strict` |

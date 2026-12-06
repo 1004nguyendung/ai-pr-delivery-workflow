@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: TypeScript Typecheck, Build, Tests & Security Scan
+  verify-linux:
+    name: Linux — Typecheck, 40 Unit/Integration Tests, OpenSpec & Security
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -32,7 +32,7 @@ jobs:
       - name: Run strict TypeScript typecheck
         run: yarn typecheck
 
-      - name: Run unified test suite
+      - name: Run unified test suite (40 tests)
         run: yarn test
 
       - name: Run OpenSpec strict validation
@@ -40,3 +40,53 @@ jobs:
 
       - name: Run security hygiene scan
         run: yarn security
+
+  verify-windows:
+    name: Windows — Typecheck, Tests & install.ps1 Verification
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 with Yarn cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "yarn"
+
+      - name: Install dependencies (frozen lockfile)
+        run: yarn install --frozen-lockfile
+
+      - name: Run strict TypeScript typecheck
+        run: yarn typecheck
+
+      - name: Run unified test suite on Windows (includes install.ps1 backup/check/uninstall)
+        run: yarn test
+
+      - name: Run OpenSpec strict validation
+        run: node bin/pr-delivery.mjs openspec validate
+
+      - name: Run security hygiene scan
+        run: yarn security
+
+  e2e-playwright:
+    name: E2E Playwright — 3-Server Multi-App Verify & Console UI Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 with Yarn cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "yarn"
+
+      - name: Install dependencies (frozen lockfile)
+        run: yarn install --frozen-lockfile
+
+      - name: Install Playwright Chromium & system dependencies
+        run: npx playwright-core install chromium --with-deps
+
+      - name: Run real Playwright E2E suite (3-server Multi-App + Console UI)
+        run: yarn test:e2e

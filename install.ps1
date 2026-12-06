@@ -77,10 +77,15 @@ function New-SafeLink([string]$LinkPath, [string]$TargetPath, [switch]$IsDir) {
   } catch {
     if ($IsDir) {
       Copy-Item -Path $TargetPath -Destination $LinkPath -Recurse -Force
+      Write-Host "[WARN] Junction unavailable; copied $TargetPath -> $LinkPath"
     } else {
-      Copy-Item -Path $TargetPath -Destination $LinkPath -Force
+      try {
+        New-Item -ItemType HardLink -Path $LinkPath -Target $TargetPath | Out-Null
+      } catch {
+        Copy-Item -Path $TargetPath -Destination $LinkPath -Force
+        Write-Host "[WARN] Symlink/HardLink unavailable without Developer Mode; copied $TargetPath -> $LinkPath"
+      }
     }
-    Write-Host "[WARN] Symlink unavailable without Developer Mode; copied $TargetPath -> $LinkPath"
   }
 }
 
@@ -115,7 +120,7 @@ function Do-Check {
     if (Test-Path (Join-Path $entry.Path "SKILL.md")) {
       Write-Host "[OK] $($entry.Label): $($entry.Path)"
     } else {
-      Write-Error "[FAIL] $($entry.Label): missing $($entry.Path)"
+      Write-Host "[FAIL] $($entry.Label): missing $($entry.Path)"
       $failed = $true
     }
   }
@@ -123,14 +128,14 @@ function Do-Check {
     if (Test-Path $entry.Path) {
       Write-Host "[OK] $($entry.Label): $($entry.Path)"
     } else {
-      Write-Error "[FAIL] $($entry.Label): missing $($entry.Path)"
+      Write-Host "[FAIL] $($entry.Label): missing $($entry.Path)"
       $failed = $true
     }
   }
   if (Test-Path $CliShim) {
     Write-Host "[OK] Windows CLI shim: $CliShim"
   } else {
-    Write-Error "[FAIL] Missing CLI shim: $CliShim"
+    Write-Host "[FAIL] Missing CLI shim: $CliShim"
     $failed = $true
   }
   foreach ($bin in @("git", "gh", "node", "yarn")) {
@@ -138,7 +143,7 @@ function Do-Check {
     if ($cmd) {
       Write-Host "[OK] ${bin}: $($cmd.Source)"
     } else {
-      Write-Error "[FAIL] Missing binary: $bin"
+      Write-Host "[FAIL] Missing binary: $bin"
       $failed = $true
     }
   }
@@ -146,7 +151,7 @@ function Do-Check {
   if (Test-Path $distCli) {
     Write-Host "[OK] Compiled CLI: $distCli"
   } else {
-    Write-Error "[FAIL] Compiled CLI missing ($distCli). Run 'yarn install && yarn build'."
+    Write-Host "[FAIL] Compiled CLI missing ($distCli). Run 'yarn install && yarn build'."
     $failed = $true
   }
   if ($failed) { exit 1 }

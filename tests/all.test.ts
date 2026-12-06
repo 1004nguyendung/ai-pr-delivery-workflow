@@ -105,6 +105,7 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CLI = path.join(REPO_ROOT, "bin", "pr-delivery.mjs");
 const SAMPLE_SPEC = path.join(REPO_ROOT, "examples", "sample-change.spec.md");
 const INSTALL_SH = path.join(REPO_ROOT, "install.sh");
+const INSTALL_PS1 = path.join(REPO_ROOT, "install.ps1");
 
 function makePr({
   state = "OPEN",
@@ -346,7 +347,9 @@ test("Console Server: 0600 config, path-traversal block, CSRF block, and live SS
 
   try {
     loadConfig(cfgPath);
-    assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+    }
     assert.equal(validateAndNormalizeConfig({}).profiles.length, 1);
 
     assert.equal(isAllowedLocalRequest({ host: "evil.example:4310" }, "GET").ok, false);
@@ -394,13 +397,24 @@ test("Safe installer preserves existing real directory via backup and cleanly un
     fs.mkdirSync(existing, { recursive: true });
     fs.writeFileSync(path.join(existing, "keep.txt"), "safe");
 
-    const out = execFileSync(INSTALL_SH, [], { env, encoding: "utf-8" });
+    const out =
+      process.platform === "win32"
+        ? execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1], {
+            env,
+            encoding: "utf-8",
+          })
+        : execFileSync(INSTALL_SH, [], { env, encoding: "utf-8" });
     assert.match(out, /\[BACKUP\]/);
     const backups = fs.readdirSync(path.dirname(existing)).filter((d) => d.startsWith("pr-delivery.bak."));
     assert.equal(backups.length, 1);
 
-    execFileSync(INSTALL_SH, ["--check"], { env });
-    execFileSync(INSTALL_SH, ["--uninstall"], { env });
+    if (process.platform === "win32") {
+      execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1, "-Check"], { env });
+      execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1, "-Uninstall"], { env });
+    } else {
+      execFileSync(INSTALL_SH, ["--check"], { env });
+      execFileSync(INSTALL_SH, ["--uninstall"], { env });
+    }
     assert.equal(fs.existsSync(existing), false);
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
@@ -617,7 +631,7 @@ test("Regression (v2.3.1): IPv6 loopback, strict local port origin, deployed ori
   // Heavy stdout output (>128KB) from spawned child MUST NOT deadlock
   const orch = new EnvOrchestrator({ envMode: "fullstack-local", feUrl: "http://127.0.0.1:5173", beUrl: "http://127.0.0.1:8080" });
   try {
-    const child = orch._spawn(`node -e 'process.stdout.write("x".repeat(200000));'`, { label: "STDOUT-FLOOD" });
+    const child = orch._spawn(`node -e "process.stdout.write('x'.repeat(200000));"`, { label: "STDOUT-FLOOD" });
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Child deadlocked on stdout pipe!")), 4000);
       child.once("exit", (code) => {
@@ -1157,16 +1171,25 @@ test("Feature (v2.4.0): PR FE_FILE_RE + checks truncation, global CLI installer 
   assert.equal(checksTrunc.truncated.checks, true);
   assert.ok(checksTrunc.warnings.some((w) => w.code === "DATA_TRUNCATED"));
 
-  // Installer links & cleanly uninstalls ~/.local/bin/pr-delivery
+  // Installer links & cleanly uninstalls ~/.local/bin/pr-delivery (or pr-delivery.cmd on Windows)
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "v240-inst-"));
   const env = { ...process.env, PR_DELIVERY_HOME: fakeHome };
   try {
-    execFileSync(INSTALL_SH, [], { env, encoding: "utf-8" });
-    const cliLink = path.join(fakeHome, ".local", "bin", "pr-delivery");
-    assert.equal(fs.lstatSync(cliLink).isSymbolicLink(), true);
-    execFileSync(INSTALL_SH, ["--check"], { env });
-    execFileSync(INSTALL_SH, ["--uninstall"], { env });
-    assert.equal(fs.existsSync(cliLink), false);
+    if (process.platform === "win32") {
+      execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1], { env, encoding: "utf-8" });
+      const cliShim = path.join(fakeHome, ".local", "bin", "pr-delivery.cmd");
+      assert.equal(fs.existsSync(cliShim), true);
+      execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1, "-Check"], { env });
+      execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALL_PS1, "-Uninstall"], { env });
+      assert.equal(fs.existsSync(cliShim), false);
+    } else {
+      execFileSync(INSTALL_SH, [], { env, encoding: "utf-8" });
+      const cliLink = path.join(fakeHome, ".local", "bin", "pr-delivery");
+      assert.equal(fs.lstatSync(cliLink).isSymbolicLink(), true);
+      execFileSync(INSTALL_SH, ["--check"], { env });
+      execFileSync(INSTALL_SH, ["--uninstall"], { env });
+      assert.equal(fs.existsSync(cliLink), false);
+    }
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -1468,7 +1491,7 @@ test("Regression (v2.5.2): EnvOrchestrator fail-fast, 0-AC finalize block, Conso
     envMode: "fullstack-local",
     feUrl: "http://127.0.0.1:59971",
     beUrl: "http://127.0.0.1:59972",
-    beCmd: `node -e 'console.log("BOOT_FAILURE_MARKER"); process.exit(2);'`,
+    beCmd: `node -e "console.log('BOOT_FAILURE_MARKER'); process.exit(2);"`,
   });
   const startMs = Date.now();
   await assert.rejects(
@@ -1799,7 +1822,9 @@ test("Regression (v2.5.3): Non-TTY auth-save blocks unauthenticated login cookie
   const target = path.join(tmp, "site.auth.json");
   try {
     writeFileAtomicSync(target, '{"cookies":[{"name":"a","value":"1"}]}\n', 0o600);
-    assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    }
     writeFileAtomicSync(target, '{"cookies":[{"name":"a","value":"2"}]}\n', 0o600);
     assert.match(fs.readFileSync(target, "utf-8"), /"value":"2"/);
     assert.deepEqual(fs.readdirSync(tmp), ["site.auth.json"]);
@@ -2831,15 +2856,15 @@ test("Regression (v2.6.2): Loopback cookie domain remap, exception-safe prepare(
     // 3. EnvOrchestrator.prepare() auto-tears down already-started BE when App startup fails (zero leaked PIDs!)
     const bePort = await allocateFreePort("127.0.0.1");
     const fePort = await allocateFreePort("127.0.0.1");
-    const okServer = `const http=require("http");http.createServer((_,r)=>{r.writeHead(200);r.end("ok")}).listen(Number(process.env.PORT),"127.0.0.1");`;
+    const okServer = `const http=require('http');http.createServer((_,r)=>{r.writeHead(200);r.end('ok')}).listen(Number(process.env.PORT),'127.0.0.1');`;
     const partialFailOrch = new EnvOrchestrator({
       envMode: "fullstack-local",
       portPolicy: "strict",
       beUrl: `http://127.0.0.1:${bePort}`,
-      beCmd: `node -e '${okServer}'`,
+      beCmd: `node -e "${okServer}"`,
       beCwd: tmp,
       feUrl: `http://127.0.0.1:${fePort}`,
-      feCmd: `node -e 'process.exit(3)'`,
+      feCmd: `node -e "process.exit(3)"`,
       feCwd: tmp,
     });
     await assert.rejects(() => partialFailOrch.prepare(), /exited early \(code=3/);

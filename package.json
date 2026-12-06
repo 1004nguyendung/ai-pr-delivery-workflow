@@ -1,6 +1,6 @@
 {
   "name": "ai-pr-delivery-workflow",
-  "version": "2.6.2",
+  "version": "2.6.3",
   "private": true,
   "type": "module",
   "packageManager": "yarn@1.22.22",
@@ -19,7 +19,8 @@
     "console": "yarn build && node bin/pr-delivery.mjs console",
     "demo": "yarn build && node examples/demo-sandbox.mjs",
     "security": "yarn build && node bin/pr-delivery.mjs security .",
-    "test": "yarn build && node --test dist/tests/all.test.js"
+    "test": "yarn build && node --test dist/tests/all.test.js",
+    "test:e2e": "yarn build && node --test tests/e2e-playwright.mjs"
   },
   "dependencies": {
     "@fission-ai/openspec": "^2.3.0",

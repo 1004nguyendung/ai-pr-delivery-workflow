@@ -12,6 +12,16 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.6.3` — 2026-12-06 (Cross-Platform CI Matrix: Linux + Windows `install.ps1` + Real Playwright Multi-App E2E, Refreshed Docs/Assets)
+- **Automated Playwright E2E Suite & 3-Job GitHub Actions CI (`.github/workflows/ci.yml`, `tests/e2e-playwright.mjs`):**
+  - Promoted real browser E2E coverage into `yarn test:e2e` (`tests/e2e-playwright.mjs`): (1) real 3-server Multi-App verification (`backend` + `advertiser` + `publisher` on ephemeral ports with remapped `localhost` cookies & `localStorage`, `driver.switchApp()` isolation, and 0 leaked PIDs) and (2) live Delivery Console UI smoke test across all 4 tabs (0 console/page errors, 0 horizontal overflow, 0 `AI` text, Discard-edits safety).
+  - Upgraded `.github/workflows/ci.yml` to run **3 parallel jobs** on every push/PR: `verify-linux` (`ubuntu-latest`), `verify-windows` (`windows-latest` running all 40 tests including real PowerShell `install.ps1` backup/check/uninstall), and `e2e-playwright` (`ubuntu-latest` with Playwright Chromium).
+- **Windows Portability & `install.ps1` Polish:**
+  - `install.ps1`: Added `HardLink` fallback before `Copy-Item` when Developer Mode is off for rule files, and reported all `[FAIL]` checks cleanly before exiting `1`.
+  - `tests/all.test.ts`: Fixed Windows `cmd.exe` quoting (`node -e "..."`) and POSIX `0600` mode checks, and wired real `install.ps1` backup/check/uninstall execution on `win32`.
+- **Documentation & Visual Assets:**
+  - Captured fresh redesigned dark-zinc `docs/assets/console-evidence.png` and updated stale `README.md` caption (`Apps & Env`) + `yarn test:e2e` command.
+
 ### `v2.6.2` — 2026-12-06 (Audit Pass 3 & 4 + Real 3-Server Multi-App E2E Stress Verification)
 - **Port Guard, Process Cleanup & Cross-Platform Safety:**
   - `src/env-orchestrator.ts`: Added `inspectPortOwners(port)` returning ALL unique listening PIDs on POSIX (`lsof`) and Windows (`netstat -ano -p tcp`); updated `replace` mode to terminate all owning listeners and fail with `[BLOCKED]` if the port cannot be reclaimed; wrapped `prepare()` in exception-safe `try/catch` auto-teardown so partial multi-app startup failures never leak Backend/App child processes.
