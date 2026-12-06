@@ -154,7 +154,9 @@ function addAppToProfile(presetKey = null) {
       repo: "",
     });
   } else {
-    const idx = p.apps.length + 1;
+    const existingIds = new Set(p.apps.map((a) => String(a.id || "").toLowerCase()));
+    let idx = p.apps.length + 1;
+    while (existingIds.has(`app-${idx}`)) idx += 1;
     p.apps.push({
       id: `app-${idx}`,
       name: `App ${idx}`,

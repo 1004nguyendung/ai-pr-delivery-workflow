@@ -12,6 +12,11 @@ Tracks every revision to `rules/engineering-rules.md`, `rules/adversarial-review
 
 ## Version History
 
+### `v2.7.2` — 2026-12-06 (UX Polish: Explicit Missing GitHub Auth Warning, Config Load Warning & Unique Custom App IDs)
+- `src/commands/upload.ts`: Emits an explicit `[WARN]` when uploading to a GitHub PR with screenshots/video but no configured GitHub auth state (`--github-auth` / Save GitHub Auth).
+- `src/console/config-store.ts`: Emits a `[WARN]` to `stderr` instead of silently resetting when `~/.pr-delivery-config.json` fails JSON parsing or validation.
+- `src/console/public/js/env-tab.js`: Ensures `+ Custom App` generates non-colliding `app-<n>` IDs after removing earlier custom apps.
+
 ### `v2.7.1` — 2026-12-06 (Pass 3 Hardening: External `run-tests` Guard, `noUnusedLocals`, `--storage-state` Preservation & Strict Input Validation)
 - `src/console/runner-commands.ts`: Blocked external repositories with no auto-detected test runner from silently falling back to workflow self-tests (`[BLOCKED] Could not auto-detect a test command...`).
 - `tsconfig.json` & `tests/*.test.ts`: Enabled `"noUnusedLocals": true` and pruned all unused imports across every split test suite.

@@ -111,12 +111,18 @@ export async function cmdUpload(positional: string[], flags: CliFlags): Promise<
     if (prTarget) {
       const explicitAuth = expandHomePath(flags["github-auth"]);
       const configuredAuth = expandHomePath(process.env.PR_DELIVERY_GITHUB_AUTH || cfg.integrations?.githubAuthState);
-      if (!explicitAuth && configuredAuth && !fs.existsSync(configuredAuth) && !flags.json) {
-        console.log(
-          `[WARN] Configured GitHub auth state not found at '${configuredAuth}'; skipping inline PR media upload.`
-        );
-      }
       const authPath = explicitAuth || (configuredAuth && fs.existsSync(configuredAuth) ? configuredAuth : "");
+      if (!authPath && !flags.json) {
+        if (!explicitAuth && configuredAuth && !fs.existsSync(configuredAuth)) {
+          console.log(
+            `[WARN] Configured GitHub auth state not found at '${configuredAuth}'; skipping inline PR media upload.`
+          );
+        } else if (evidence.screenshots.length > 0 || evidence.videoFile) {
+          console.log(
+            "[WARN] No GitHub auth state configured (run Save GitHub Auth or pass --github-auth); posting Markdown table without inline PR media."
+          );
+        }
+      }
 
       let uploadedUrls: Record<string, string> = {};
       let skipped: Array<{ file: string; reason: string }> = [];

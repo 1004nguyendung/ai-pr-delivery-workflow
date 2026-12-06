@@ -282,7 +282,10 @@ export function loadConfig(configPath = defaultConfigPath()): DeliveryConfig {
   }
   try {
     return validateAndNormalizeConfig(JSON.parse(fs.readFileSync(configPath, "utf-8")) as Partial<DeliveryConfig>);
-  } catch {
+  } catch (err) {
+    console.error(
+      `[WARN] Failed to load config at '${configPath}' (${err instanceof Error ? err.message : String(err)}); falling back to defaults.`
+    );
     return createDefaultConfig();
   }
 }
