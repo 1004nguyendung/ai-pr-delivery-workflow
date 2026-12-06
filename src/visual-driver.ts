@@ -7,14 +7,76 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Browser, BrowserContext, Locator, Page, Request, Response } from "playwright-core";
+import type {
+  Browser,
+  BrowserContext,
+  BrowserContextOptions,
+  Locator,
+  Page,
+  Request,
+  Response,
+} from "playwright-core";
 import {
   auditNetworkOrigin,
+  isLocalUrl,
   normalizeOrigin,
   type NetworkAuditResult,
   type NetworkLogEntry,
   type ValidatedEnvConfig,
 } from "./env-orchestrator.js";
+
+export type PlaywrightStorageStateData = Exclude<BrowserContextOptions["storageState"], string | undefined>;
+
+function effectivePort(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return u.port || (u.protocol === "https:" ? "443" : u.protocol === "http:" ? "80" : "");
+  } catch {
+    return "";
+  }
+}
+
+export function loadRemappedStorageState(
+  filePath: string,
+  targetOrigin: string,
+  originalOrigin?: string
+): PlaywrightStorageStateData {
+  const absPath = path.resolve(filePath);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`Storage state not found: ${absPath}. Run 'pr-delivery auth-save' first.`);
+  }
+  let raw: Partial<PlaywrightStorageStateData>;
+  try {
+    raw = JSON.parse(fs.readFileSync(absPath, "utf-8")) as Partial<PlaywrightStorageStateData>;
+  } catch (err) {
+    throw new Error(`Invalid storage state JSON (${absPath}): ${(err as Error).message}`);
+  }
+  const cookies = Array.isArray(raw.cookies) ? [...raw.cookies] : [];
+  const rawOrigins = Array.isArray(raw.origins) ? raw.origins : [];
+
+  const targetIsLocal = Boolean(targetOrigin) && isLocalUrl(targetOrigin);
+  const origPort = originalOrigin ? effectivePort(originalOrigin) : "";
+
+  const origins = rawOrigins.map((entry) => {
+    const ls = Array.isArray(entry.localStorage) ? [...entry.localStorage] : [];
+    if (!targetIsLocal || !entry.origin || entry.origin === targetOrigin) {
+      return { origin: entry.origin, localStorage: ls };
+    }
+    if (isLocalUrl(entry.origin)) {
+      const entryPort = effectivePort(entry.origin);
+      if (
+        (originalOrigin && entry.origin === originalOrigin) ||
+        (origPort && entryPort === origPort) ||
+        rawOrigins.length === 1
+      ) {
+        return { origin: targetOrigin, localStorage: ls };
+      }
+    }
+    return { origin: entry.origin, localStorage: ls };
+  });
+
+  return { cookies, origins };
+}
 
 export interface SubtitleCue {
   startMs: number;
@@ -135,8 +197,15 @@ export function buildEvidenceTableMarkdown({
   const lines = [`## AC Verification & Visual Evidence${title ? ` — ${title}` : ""}`, ""];
   if (envMeta) {
     lines.push("### Runtime Environment Proof (No Mock HTML)");
-    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\``);
-    lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
+    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\`${envMeta.portPolicy ? ` (Port Policy: \`${envMeta.portPolicy}\`)` : ""}`);
+    const appEntries = Object.values(envMeta.apps || {});
+    if (appEntries.length > 1) {
+      lines.push(
+        `- **Frontend Apps (${appEntries.length}):** ${appEntries.map((a) => `\`${a.id}\` (\`${a.url}\`)`).join(", ")}`
+      );
+    } else {
+      lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
+    }
     lines.push(`- **Backend Target URL:** \`${envMeta.beUrl}\``);
     if (networkAudit) {
       lines.push(
@@ -312,6 +381,8 @@ export class VisualVerifyDriver {
   private usedCaptureFiles = new Set<string>();
   private networkLog: NetworkLogEntry[] = [];
   private navigatedUrls: string[] = [];
+  private currentAppId: string | null = null;
+  private injectedOriginStorage = new Set<string>();
 
   constructor(
     page: Page,
@@ -332,6 +403,8 @@ export class VisualVerifyDriver {
     this.title = title;
     this.viewport = viewport;
     this.envMeta = envMeta;
+    const firstAppKey = envMeta?.apps ? Object.keys(envMeta.apps)[0] : null;
+    this.currentAppId = firstAppKey ? firstAppKey.toLowerCase() : null;
     this.startedAt = Date.now();
     fs.mkdirSync(this.outDir, { recursive: true });
   }
@@ -383,43 +456,43 @@ export class VisualVerifyDriver {
       );
     }
     const targetUrl = routePath ? new URL(routePath, app.url).toString() : app.url;
+    const isSwitchingPortal = this.currentAppId !== cleanId;
 
-    if (app.storageState && fs.existsSync(app.storageState)) {
-      try {
-        const raw = JSON.parse(fs.readFileSync(app.storageState, "utf-8")) as {
-          cookies?: Parameters<BrowserContext["addCookies"]>[0];
-          origins?: Array<{ origin: string; localStorage?: Array<{ name: string; value: string }> }>;
-        };
-        const ctx = this.page.context();
-        await ctx.clearCookies();
-        if (Array.isArray(raw.cookies) && raw.cookies.length > 0) {
-          await ctx.addCookies(raw.cookies);
-        }
-        const originEntry = (raw.origins || []).find((o) => o.origin === app.origin);
-        if (originEntry?.localStorage?.length) {
-          const items = originEntry.localStorage;
-          await this.page.addInitScript(
-            ({ expectedOrigin, entries }) => {
-              if (window.location.origin === expectedOrigin) {
+    if (isSwitchingPortal) {
+      await this.page.context().clearCookies();
+    }
+
+    if (app.storageState) {
+      const remapped = loadRemappedStorageState(app.storageState, app.origin, app.originalOrigin);
+      const ctx = this.page.context();
+      if (remapped.cookies.length > 0) {
+        await ctx.addCookies(remapped.cookies);
+      }
+      const originEntry = remapped.origins.find((o) => o.origin === app.origin);
+      const storageKey = `${app.origin}|${path.resolve(app.storageState)}`;
+      if (originEntry?.localStorage?.length && !this.injectedOriginStorage.has(storageKey)) {
+        this.injectedOriginStorage.add(storageKey);
+        const items = originEntry.localStorage;
+        await this.page.addInitScript(
+          ({ expectedOrigin, seedFlag, entries }) => {
+            if (window.location.origin === expectedOrigin) {
+              try {
+                if (window.sessionStorage.getItem(seedFlag) === "1") return;
                 for (const item of entries) {
-                  try {
-                    window.localStorage.setItem(item.name, item.value);
-                  } catch {
-                    // ignore storage quota errors
-                  }
+                  window.localStorage.setItem(item.name, item.value);
                 }
+                window.sessionStorage.setItem(seedFlag, "1");
+              } catch {
+                // ignore storage quota errors
               }
-            },
-            { expectedOrigin: app.origin, entries: items }
-          );
-        }
-      } catch (err) {
-        console.error(
-          `[WARN] Failed to apply storageState for app '${cleanId}': ${err instanceof Error ? err.message : String(err)}`
+            }
+          },
+          { expectedOrigin: app.origin, seedFlag: `__pr_delivery_ls_seeded_${cleanId}`, entries: items }
         );
       }
     }
 
+    this.currentAppId = cleanId;
     await this.page.goto(targetUrl, { waitUntil });
     await this.step(`APP:${cleanId.toUpperCase()}`, `Switched portal -> ${cleanId} (${targetUrl})`, 350);
     return targetUrl;

@@ -292,8 +292,15 @@ export function renderUploadedEvidenceMarkdown({
 
   if (envMeta) {
     lines.push("### Runtime Environment Proof (No Mock HTML)");
-    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\``);
-    lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
+    lines.push(`- **Environment Mode:** \`${envMeta.envMode}\`${envMeta.portPolicy ? ` (Port Policy: \`${envMeta.portPolicy}\`)` : ""}`);
+    const appEntries = Object.values(envMeta.apps || {});
+    if (appEntries.length > 1) {
+      lines.push(
+        `- **Frontend Apps (${appEntries.length}):** ${appEntries.map((a) => `\`${a.id}\` (\`${a.url}\`)`).join(", ")}`
+      );
+    } else {
+      lines.push(`- **Frontend Target URL:** \`${envMeta.feUrl}\``);
+    }
     lines.push(`- **Backend Target URL:** \`${envMeta.beUrl}\``);
     if (networkAudit) {
       lines.push(

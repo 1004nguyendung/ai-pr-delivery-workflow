@@ -170,6 +170,16 @@ export class JobRunner {
     return j ? this._publicJob(j) : null;
   }
 
+  clearEvidenceRunId(runId: string): void {
+    const target = String(runId || "").trim();
+    if (!target) return;
+    for (const j of this.jobs.values()) {
+      if (j.evidenceRunId === target) {
+        j.evidenceRunId = null;
+      }
+    }
+  }
+
   private _publicJob(j: InternalJob): PublicJob {
     return {
       id: j.id,
@@ -261,7 +271,7 @@ export class JobRunner {
     label: string;
     evidenceRunId: string | null;
     shell?: boolean;
-    onSuccess?: () => void;
+    onSuccess?: (job: InternalJob) => void;
   } {
     const cli = path.join(this.repoRoot, "bin", "pr-delivery.mjs");
     const env: NodeJS.ProcessEnv = { ...process.env, WORKFLOW_LOG_FILE: config.usageLogFile };
@@ -270,9 +280,14 @@ export class JobRunner {
 
     const resolveTargetDir = (): string => {
       const explicitDir = expandHomePath(String(params.projectDir || ""));
-      if (explicitDir && fs.existsSync(explicitDir)) return explicitDir;
+      if (explicitDir) {
+        if (!fs.existsSync(explicitDir)) {
+          throw new Error(`Project directory does not exist: ${explicitDir}`);
+        }
+        return explicitDir;
+      }
       const layer = String(params.repoLayer || "").toLowerCase();
-      return resolveProfileProjectDir(profile, this.repoRoot, layer);
+      return resolveProfileProjectDir(profile, this.repoRoot, layer, { strict: Boolean(layer && layer !== "fe") });
     };
 
     if (action === "ticket-fetch") {
@@ -319,11 +334,17 @@ export class JobRunner {
     }
 
     if (action === "pr-intake") {
+      const layer = String(params.repoLayer || "").toLowerCase();
+      const layerAppRepo =
+        layer && layer !== "be" && layer !== "backend" && layer !== "fe"
+          ? resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer)?.repo || ""
+          : "";
+      const fallbackRepo = layerAppRepo || profile.repo || "";
       const target = parsePrTarget(
-        String(params.repo || profile.repo || ""),
+        String(params.repo || fallbackRepo),
         params.prNumber as string | number | undefined
       );
-      const rawUrl = String(params.repo || profile.repo || "").trim();
+      const rawUrl = String(params.repo || fallbackRepo).trim();
       const args =
         rawUrl.startsWith("http://") || rawUrl.startsWith("https://")
           ? [cli, "intake", rawUrl]
@@ -486,16 +507,9 @@ export class JobRunner {
     if (action === "security-scan") {
       const explicitDir = expandHomePath(String(params.targetDir || ""));
       const layer = String(params.repoLayer || "").toLowerCase();
-      let layerDir = "";
-      if (layer === "be" || layer === "backend") {
-        layerDir = profile.beCwd;
-      } else if (layer && layer !== "fe") {
-        const app = resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer);
-        layerDir = app?.cwd || "";
-      } else if (layer === "fe") {
-        layerDir = resolveProfileApps(profile).find((a) => a.cwd)?.cwd || profile.feCwd;
-      }
-      const targetDir = explicitDir || layerDir || resolveProfileProjectDir(profile, this.repoRoot);
+      const targetDir = explicitDir
+        ? explicitDir
+        : resolveProfileProjectDir(profile, this.repoRoot, layer, { strict: Boolean(layer && layer !== "fe") });
       if (!fs.existsSync(targetDir)) {
         throw new Error(`Security scan target directory does not exist: ${targetDir}`);
       }
@@ -594,9 +608,12 @@ export class JobRunner {
         args.push("--profile", profile.id, "--apps", requestedApps.join(","));
       } else if (Array.isArray(profile.apps) && profile.apps.length > 0) {
         const readyAppIds = configuredApps.filter((a) => Boolean(a.url)).map((a) => a.id);
-        if (readyAppIds.length > 0) {
-          args.push("--profile", profile.id, "--apps", readyAppIds.join(","));
+        if (readyAppIds.length === 0) {
+          throw new Error(
+            "No configured frontend apps have a URL. Set at least one App URL in Apps & Environments."
+          );
         }
+        args.push("--profile", profile.id, "--apps", readyAppIds.join(","));
       } else {
         if (profile.feUrl) args.push("--fe-url", profile.feUrl);
         if (profile.feHealthUrl) args.push("--fe-health-url", profile.feHealthUrl);
@@ -660,7 +677,13 @@ export class JobRunner {
         cwd: this.repoRoot,
         env,
         label: `Upload Evidence (${runId})`,
-        evidenceRunId: params.cleanup ? null : runId,
+        evidenceRunId: runId,
+        onSuccess: () => {
+          // If local folder was actually removed by --cleanup, clear evidenceRunId on all jobs referencing it
+          if (!fs.existsSync(runDir)) {
+            this.clearEvidenceRunId(runId);
+          }
+        },
       };
     }
 
@@ -738,7 +761,7 @@ export class JobRunner {
         job.completedSteps = job.milestones.length;
         job.phase = "Completed";
         try {
-          spec.onSuccess?.();
+          spec.onSuccess?.(job);
         } catch {
           // ignore post-success hook errors
         }

@@ -204,10 +204,19 @@ export function createConsoleServer({
           beHealthUrl?: string;
           feUrl?: string;
           beUrl?: string;
+          apps?: Array<{ id?: string; name?: string; url?: string; healthUrl?: string }>;
         }>(req);
         const cfg = loadConfig(configPath);
         const profile = cfg.profiles.find((p) => p.id === body.profileId) || getActiveProfile(cfg);
-        const configuredApps = resolveProfileApps(profile);
+        const configuredApps =
+          Array.isArray(body.apps) && body.apps.length > 0
+            ? body.apps.map((a, idx) => ({
+                id: String(a.id || `app-${idx + 1}`),
+                name: String(a.name || a.id || `App ${idx + 1}`),
+                url: String(a.url || "").trim(),
+                healthUrl: String(a.healthUrl || "").trim(),
+              }))
+            : resolveProfileApps(profile);
         const feUrl =
           body.feHealthUrl ||
           body.feUrl ||
@@ -246,6 +255,28 @@ export function createConsoleServer({
         const profile = getActiveProfile(cfg);
         const explicit = expandHomePath(url.searchParams.get("project") || "");
         const layer = (url.searchParams.get("layer") || "").toLowerCase();
+        if (!explicit && layer && layer !== "fe") {
+          try {
+            const strictDir = resolveProfileProjectDir(profile, repoRoot, layer, { strict: true });
+            const info = listOpenSpecChanges(strictDir);
+            return sendJson(res, 200, {
+              ...info,
+              isWorkflowSelfRepo: path.resolve(strictDir) === path.resolve(repoRoot),
+            });
+          } catch (err) {
+            return sendJson(res, 200, {
+              initialized: false,
+              missingWorkingDir: true,
+              appId: layer,
+              error: err instanceof Error ? err.message : String(err),
+              projectDir: "",
+              openspecDir: "",
+              changes: [],
+              mainSpecsCount: 0,
+              isWorkflowSelfRepo: false,
+            });
+          }
+        }
         const projectDir = explicit || resolveProfileProjectDir(profile, repoRoot, layer);
         const info = listOpenSpecChanges(projectDir);
         return sendJson(res, 200, {
@@ -326,6 +357,7 @@ export function createConsoleServer({
         const dir = resolveSafeEvidenceDir(cfg.evidenceRoot, body.runId || null);
         if (!dir) return sendJson(res, 404, { error: "Evidence run folder not found" });
         cleanupEvidenceDir(dir, cfg.evidenceRoot);
+        if (body.runId) runner.clearEvidenceRunId(body.runId);
         return sendJson(res, 200, { deleted: true, runId: body.runId });
       }
       if (req.method === "GET" && pathname === "/api/evidence-file") {

@@ -36,6 +36,7 @@ import {
   allocateFreePort,
   auditNetworkOrigin,
   EnvOrchestrator,
+  isCwdMatchingTarget,
   isLocalUrl,
   isStaticAssetFetch,
   recommendEnvMode,
@@ -91,6 +92,7 @@ import {
   buildEvidenceTableMarkdown,
   buildSrt,
   formatSrtTime,
+  loadRemappedStorageState,
   sanitizeNavigationUrl,
   sanitizeNetworkEntry,
   VisualVerifyDriver,
@@ -2339,5 +2341,421 @@ test("Feature (v2.6.0): Redesigned Console UI contains zero 'AI' branding and wi
   const html = fs.readFileSync(path.join(pubDir, "index.html"), "utf-8");
   for (const id of ["verify-apps-chips", "run-port-policy", "apps-registry-list", "evidence-compare-select", "unsaved-bar"]) {
     assert.ok(html.includes(`id="${id}"`), `Expected redesigned Console UI element #${id}`);
+  }
+});
+
+// --- 13. v2.6.1 Deep Audit Hardening Regressions ---
+test("Regression (v2.6.1): Ephemeral storageState remapping, switchApp cookie isolation & multi-app Markdown reports", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v261-auth-"));
+  try {
+    const authFile = path.join(tmp, "admin.auth.json");
+    fs.writeFileSync(
+      authFile,
+      JSON.stringify({
+        cookies: [
+          {
+            name: "sid",
+            value: "admin-cookie",
+            domain: "127.0.0.1",
+            path: "/",
+            expires: -1,
+            httpOnly: true,
+            secure: false,
+            sameSite: "Lax",
+          },
+        ],
+        origins: [
+          { origin: "http://localhost:5175", localStorage: [{ name: "jwt", value: "tok-admin" }] },
+          { origin: "https://cdn.example.com", localStorage: [{ name: "pref", value: "1" }] },
+        ],
+      }),
+      "utf-8"
+    );
+
+    const remapped = loadRemappedStorageState(authFile, "http://127.0.0.1:49888", "http://localhost:5175");
+    assert.equal(remapped.cookies.length, 1);
+    assert.equal(remapped.origins[0].origin, "http://127.0.0.1:49888");
+    assert.equal(remapped.origins[0].localStorage[0].value, "tok-admin");
+    assert.equal(remapped.origins[1].origin, "https://cdn.example.com");
+
+    assert.throws(() => loadRemappedStorageState(path.join(tmp, "missing.auth.json"), "http://127.0.0.1:49888"), /Storage state not found/);
+
+    const badJson = path.join(tmp, "bad.auth.json");
+    fs.writeFileSync(badJson, "{not-json", "utf-8");
+    assert.throws(() => loadRemappedStorageState(badJson, "http://127.0.0.1:49888"), /Invalid storage state JSON/);
+
+    // Verify driver.switchApp cookie isolation, initial-app preservation & addInitScript deduplication
+    let clearCookiesCalls = 0;
+    let addCookiesCalls = 0;
+    let addInitScriptCalls = 0;
+    const gotos: string[] = [];
+    const fakeContext = {
+      clearCookies: async () => {
+        clearCookiesCalls += 1;
+      },
+      addCookies: async () => {
+        addCookiesCalls += 1;
+      },
+      close: async () => {},
+    };
+    const fakePage = {
+      context: () => fakeContext,
+      addInitScript: async () => {
+        addInitScriptCalls += 1;
+      },
+      evaluate: async () => {},
+      waitForTimeout: async () => {},
+      goto: async (u: string) => {
+        gotos.push(u);
+      },
+      on: () => {},
+      mainFrame: () => ({}),
+      video: () => null,
+    };
+
+    const envMeta = {
+      envMode: "fullstack-local" as const,
+      portPolicy: "ephemeral" as const,
+      feUrl: "http://127.0.0.1:49801",
+      beUrl: "http://127.0.0.1:49800",
+      expectedApiOrigin: "http://127.0.0.1:49800",
+      feOrigins: ["http://127.0.0.1:49801", "http://127.0.0.1:49802", "http://127.0.0.1:49803"],
+      apps: {
+        advertiser: {
+          id: "advertiser",
+          url: "http://127.0.0.1:49801",
+          origin: "http://127.0.0.1:49801",
+          originalOrigin: "http://localhost:5173",
+        },
+        publisher: {
+          id: "publisher",
+          url: "http://127.0.0.1:49802",
+          origin: "http://127.0.0.1:49802",
+          originalOrigin: "http://localhost:5174",
+        },
+        admin: {
+          id: "admin",
+          url: "http://127.0.0.1:49803",
+          origin: "http://127.0.0.1:49803",
+          originalOrigin: "http://localhost:5175",
+          storageState: authFile,
+        },
+        broken: {
+          id: "broken",
+          url: "http://127.0.0.1:49804",
+          origin: "http://127.0.0.1:49804",
+          originalOrigin: "http://localhost:5176",
+          storageState: path.join(tmp, "does-not-exist.auth.json"),
+        },
+      },
+    };
+
+    const driver = new VisualVerifyDriver(fakePage as never, {
+      outDir: path.join(tmp, "ev"),
+      title: "Multi-App Auth Test",
+      envMeta,
+    });
+    // Staying on initial app 'advertiser' MUST NOT wipe manual cookies
+    await driver.switchApp("advertiser", { routePath: "/campaigns" });
+    assert.equal(clearCookiesCalls, 0);
+    assert.equal(gotos[0], "http://127.0.0.1:49801/campaigns");
+
+    // Switching to 'publisher' (no storageState) MUST clear advertiser cookies
+    await driver.switchApp("publisher", { routePath: "/zones" });
+    assert.equal(clearCookiesCalls, 1);
+
+    // Switching to 'admin' injects storageState once; switching away & back MUST NOT stack duplicate initScripts
+    await driver.switchApp("admin");
+    assert.equal(clearCookiesCalls, 2);
+    assert.equal(addCookiesCalls, 1);
+    assert.equal(addInitScriptCalls, 1);
+
+    await driver.switchApp("publisher");
+    await driver.switchApp("admin");
+    assert.equal(addCookiesCalls, 2);
+    assert.equal(addInitScriptCalls, 1, "addInitScript must be deduplicated per origin/storageState");
+
+    // Missing storageState on target app MUST throw loudly
+    await assert.rejects(() => driver.switchApp("broken"), /Storage state not found/);
+
+    // Multi-app evidence markdown reports MUST list all apps (not just apps[0])
+    const localMd = buildEvidenceTableMarkdown({
+      title: "Cross-Portal Run",
+      captures: [{ acId: "AC-1", caption: "Publisher sees ad", passed: true, relativePath: "AC-1.png" }],
+      envMeta,
+    });
+    assert.match(localMd, /Frontend Apps \(4\)/);
+    assert.match(localMd, /`advertiser` \(`http:\/\/127\.0\.0\.1:49801`\)/);
+    assert.match(localMd, /`publisher` \(`http:\/\/127\.0\.0\.1:49802`\)/);
+    assert.match(localMd, /`admin` \(`http:\/\/127\.0\.0\.1:49803`\)/);
+
+    const uploadedMd = renderUploadedEvidenceMarkdown({
+      evidence: {
+        runDir: tmp,
+        screenshots: ["AC-1.png"],
+        videoFile: null,
+        meta: { title: "Cross-Portal Run", captures: [{ acId: "AC-1", caption: "ok", passed: true, relativePath: "AC-1.png" }] },
+        networkProof: { environment: envMeta, audit: null },
+        evidenceTableMd: localMd,
+      },
+      target: "github",
+    });
+    assert.match(uploadedMd, /Frontend Apps \(4\)/);
+    assert.match(uploadedMd, /`publisher` \(`http:\/\/127\.0\.0\.1:49802`\)/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.6.1): Port Ownership Guard rejects root/home/null cwds, blocks & reclaims unhealthy ports, and saveConfig writes atomically", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v261-port-"));
+  const repoA = path.join(tmp, "repo-a");
+  const repoSub = path.join(repoA, "packages", "web");
+  const repoB = path.join(tmp, "repo-b");
+  for (const d of [repoA, repoSub, repoB]) fs.mkdirSync(d, { recursive: true });
+
+  try {
+    // 1. isCwdMatchingTarget hardening
+    const fsRoot = path.parse(repoA).root;
+    assert.equal(isCwdMatchingTarget(fsRoot, repoA), false, "Filesystem root must never match a repo cwd");
+    assert.equal(isCwdMatchingTarget(os.homedir(), repoA), false, "Home directory must never match a repo cwd");
+    assert.equal(isCwdMatchingTarget(null, repoA), false, "Unreadable/null owner cwd must not match explicit expected cwd");
+    assert.equal(isCwdMatchingTarget(null, undefined), true, "No expected cwd means no restriction");
+    assert.equal(isCwdMatchingTarget(repoSub, repoA), true, "Subdirectory inside monorepo matches");
+    assert.equal(isCwdMatchingTarget(repoB, repoA), false, "Sibling repo must not match");
+
+    // 2. Atomic saveConfig leaves zero .tmp files and sets mode 0600
+    const cfgPath = path.join(tmp, "cfg.json");
+    saveConfig({ activeProfileId: "default" }, cfgPath);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(cfgPath).mode & 0o777, 0o600);
+    }
+    const leftovers = fs.readdirSync(tmp).filter((f) => f.endsWith(".tmp"));
+    assert.equal(leftovers.length, 0);
+
+    // 3. Occupied port returning HTTP 503 (unhealthy) MUST still be caught in strict mode & reclaimed in replace mode
+    if (process.platform !== "win32") {
+      const badPort = await allocateFreePort("127.0.0.1");
+      const bePort = await allocateFreePort("127.0.0.1");
+      const badScript = `const http=require("http");http.createServer((_,r)=>{r.writeHead(503);r.end("broken")}).listen(Number(process.env.PORT),"127.0.0.1");`;
+      const goodScript = `const http=require("http");http.createServer((_,r)=>{r.writeHead(200);r.end("healthy")}).listen(Number(process.env.PORT),"127.0.0.1");`;
+      const badProc = spawn("node", ["-e", badScript], {
+        cwd: repoB,
+        env: { ...process.env, PORT: String(badPort) },
+        stdio: "ignore",
+      });
+      const beProc = spawn("node", ["-e", goodScript], {
+        cwd: repoA,
+        env: { ...process.env, PORT: String(bePort) },
+        stdio: "ignore",
+      });
+
+      try {
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+          const s1 = await fetch(`http://127.0.0.1:${badPort}`).then((r) => r.status).catch(() => 0);
+          const s2 = await fetch(`http://127.0.0.1:${bePort}`).then((r) => r.status).catch(() => 0);
+          if (s1 === 503 && s2 === 200) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        // Strict mode MUST hard-block on occupied 503 port instead of spawning into EADDRINUSE
+        const strictOrch = new EnvOrchestrator({
+          envMode: "fullstack-local",
+          portPolicy: "strict",
+          feUrl: `http://127.0.0.1:${badPort}`,
+          feCmd: `node -e '${goodScript}'`,
+          feCwd: repoA,
+          beUrl: `http://127.0.0.1:${bePort}`,
+          beCwd: repoA,
+        });
+        await assert.rejects(() => strictOrch.prepare(), /\[BLOCKED\] Port .* already occupied by PID/);
+        await strictOrch.teardown();
+
+        // Replace mode MUST terminate the broken 503 process and start the healthy server on the exact port
+        const replaceOrch = new EnvOrchestrator({
+          envMode: "fullstack-local",
+          portPolicy: "replace",
+          feUrl: `http://127.0.0.1:${badPort}`,
+          feCmd: `node -e '${goodScript}'`,
+          feCwd: repoA,
+          beUrl: `http://127.0.0.1:${bePort}`,
+          beCwd: repoA,
+        });
+        try {
+          const meta = await replaceOrch.prepare();
+          assert.equal(meta.feUrl, `http://127.0.0.1:${badPort}`);
+          const res = await fetch(`http://127.0.0.1:${badPort}`);
+          assert.equal(res.status, 200);
+          assert.equal(await res.text(), "healthy");
+        } finally {
+          await replaceOrch.teardown();
+        }
+      } finally {
+        try { badProc.kill("SIGKILL"); } catch {}
+        try { beProc.kill("SIGKILL"); } catch {}
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Regression (v2.6.1): Strict app working-dir isolation, per-app PR repo routing, live health body.apps & CLI profile guard", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "v261-console-"));
+  const advDir = path.join(tmp, "adv");
+  const evRoot = path.join(tmp, "evidence");
+  const runDir = path.join(evRoot, "run-del-1");
+  fs.mkdirSync(advDir, { recursive: true });
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "evidence-table.md"), "# ok\n", "utf-8");
+
+  const cfgPath = path.join(tmp, "config.json");
+  const cfg = saveConfig(
+    {
+      evidenceRoot: evRoot,
+      activeProfileId: "multi",
+      profiles: [
+        {
+          id: "multi",
+          name: "Multi App Strict",
+          repo: "org/default-repo",
+          envMode: "fe-local-be-dev",
+          portPolicy: "strict",
+          feUrl: "",
+          beUrl: "https://dev-api.example.com",
+          feHealthUrl: "",
+          beHealthUrl: "",
+          feCmd: "",
+          feCwd: "",
+          beCmd: "",
+          beCwd: "",
+          verifyScript: path.join(tmp, "v.mjs"),
+          storageState: "",
+          ignoreOrigins: "",
+          testCmd: "",
+          apps: [
+            {
+              id: "advertiser",
+              name: "Advertiser",
+              url: "http://localhost:5173",
+              healthUrl: "",
+              cmd: "",
+              cwd: advDir,
+              storageState: "",
+              testCmd: "",
+              repo: "org/advertiser-fe",
+            },
+            {
+              id: "admin",
+              name: "Admin",
+              url: "http://localhost:5175",
+              healthUrl: "",
+              cmd: "",
+              cwd: "", // intentionally missing
+              storageState: "",
+              testCmd: "",
+              repo: "org/admin-fe",
+            },
+          ],
+        },
+        {
+          id: "blank-urls",
+          name: "Blank App URLs",
+          repo: "",
+          envMode: "deployed",
+          feUrl: "",
+          beUrl: "",
+          feHealthUrl: "",
+          beHealthUrl: "",
+          feCmd: "",
+          feCwd: "",
+          beCmd: "",
+          beCwd: "",
+          verifyScript: path.join(tmp, "v.mjs"),
+          storageState: "",
+          ignoreOrigins: "",
+          testCmd: "",
+          apps: [
+            { id: "empty", name: "Empty", url: "", healthUrl: "", cmd: "", cwd: "", storageState: "", testCmd: "", repo: "" },
+          ],
+        },
+      ],
+    },
+    cfgPath
+  );
+
+  const liveSrv = http.createServer((_, res) => {
+    res.writeHead(200);
+    res.end("ok");
+  });
+  await new Promise<void>((r) => liveSrv.listen(0, "127.0.0.1", r));
+  const livePort = (liveSrv.address() as AddressInfo).port;
+
+  const { server, runner } = createConsoleServer({ configPath: cfgPath });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Strict dir resolution refuses falling back from admin (missing cwd) to advertiser
+    assert.throws(
+      () => resolveProfileProjectDir(cfg.profiles[0], REPO_ROOT, "admin", { strict: true }),
+      /\[BLOCKED\] App 'admin' has no Working Directory configured/
+    );
+
+    // 2. GET /api/openspec?layer=admin surfaces missingWorkingDir instead of silently showing advertiser
+    const adminOs = (await (await fetch(`${base}/api/openspec?layer=admin`)).json()) as {
+      initialized: boolean;
+      missingWorkingDir?: boolean;
+      appId?: string;
+    };
+    assert.equal(adminOs.initialized, false);
+    assert.equal(adminOs.missingWorkingDir, true);
+    assert.equal(adminOs.appId, "admin");
+
+    // 3. pr-intake routes to per-app repo when repoLayer selects an app
+    const intakeSpec = runner.buildCommand("pr-intake", { repoLayer: "admin", prNumber: 77 }, cfg, cfg.profiles[0]);
+    assert.ok(intakeSpec.args.includes("org/admin-fe"));
+    assert.ok(intakeSpec.args.includes("77"));
+
+    // 4. visual-verify-run rejects profile where all apps[] have empty URLs
+    assert.throws(
+      () => runner.buildCommand("visual-verify-run", {}, cfg, cfg.profiles[1]),
+      /No configured frontend apps have a URL/
+    );
+
+    // 5. POST /api/health-check honors unsaved body.apps override
+    const hcRes = (await (
+      await fetch(`${base}/api/health-check`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profileId: "multi",
+          apps: [{ id: "live-unsaved", name: "Live Unsaved", url: `http://127.0.0.1:${livePort}` }],
+        }),
+      })
+    ).json()) as { apps: Array<{ id: string; ok: boolean }> };
+    assert.equal(hcRes.apps.length, 1);
+    assert.equal(hcRes.apps[0].id, "live-unsaved");
+    assert.equal(hcRes.apps[0].ok, true);
+
+    // 6. CLI --profile guard rejects nonexistent profile cleanly
+    const dummyScript = path.join(tmp, "v.mjs");
+    fs.writeFileSync(dummyScript, "export async function run() {}\n", "utf-8");
+    let cliErr = "";
+    try {
+      execFileSync("node", [CLI, "verify", dummyScript, "--env-mode", "deployed", "--profile", "does-not-exist", "--apps", "advertiser"], {
+        env: { ...process.env, PR_DELIVERY_CONFIG_FILE: cfgPath },
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (e) {
+      cliErr = String((e as { stderr?: string }).stderr || (e as Error).message);
+    }
+    assert.match(cliErr, /\[BLOCKED\] Profile 'does-not-exist' not found/);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    await new Promise<void>((r) => liveSrv.close(() => r()));
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

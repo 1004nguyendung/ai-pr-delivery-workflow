@@ -2,6 +2,7 @@
  * Local hot-reloadable configuration store (~/.pr-delivery-config.json, mode 0600).
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -308,15 +309,28 @@ export function saveConfig(nextRaw: Partial<DeliveryConfig> | undefined, configP
     }
   }
   const normalized = validateAndNormalizeConfig(merged);
-  fs.mkdirSync(path.dirname(path.resolve(configPath)), { recursive: true });
-  fs.writeFileSync(configPath, JSON.stringify(normalized, null, 2) + "\n", {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
+  const absConfig = path.resolve(configPath);
+  const dir = path.dirname(absConfig);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(absConfig)}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   try {
-    fs.chmodSync(configPath, 0o600);
-  } catch {
-    // best-effort
+    fs.writeFileSync(tmpPath, JSON.stringify(normalized, null, 2) + "\n", {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    try {
+      fs.chmodSync(tmpPath, 0o600);
+    } catch {
+      // best-effort on Windows
+    }
+    fs.renameSync(tmpPath, absConfig);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
   }
   return normalized;
 }
@@ -325,15 +339,44 @@ export function getActiveProfile(config: DeliveryConfig): ProjectProfile {
   return config.profiles.find((p) => p.id === config.activeProfileId) || config.profiles[0];
 }
 
-export function resolveProfileProjectDir(profile: ProjectProfile, fallbackDir: string, appId?: string): string {
+export function resolveProfileProjectDir(
+  profile: ProjectProfile,
+  fallbackDir: string,
+  appId?: string,
+  { strict = false }: { strict?: boolean } = {}
+): string {
   const layer = String(appId || "").trim().toLowerCase();
   if (layer === "be" || layer === "backend") {
     if (profile.beCwd && fs.existsSync(profile.beCwd)) return profile.beCwd;
+    if (strict && profile.beCwd) {
+      throw new Error(`[BLOCKED] Backend Working Directory does not exist: '${profile.beCwd}'.`);
+    }
+    if (strict && resolveProfileApps(profile).some((a) => Boolean(a.cwd))) {
+      throw new Error(
+        `[BLOCKED] Backend Working Directory is not configured in workspace '${profile.name}'. Set Backend Working Directory in Apps & Env.`
+      );
+    }
     return fallbackDir;
   }
   if (layer && layer !== "fe") {
-    const match = resolveProfileApps(profile).find((a) => a.id.toLowerCase() === layer);
-    if (match?.cwd && fs.existsSync(match.cwd)) return match.cwd;
+    const apps = resolveProfileApps(profile);
+    const match = apps.find((a) => a.id.toLowerCase() === layer);
+    if (match) {
+      if (match.cwd && fs.existsSync(match.cwd)) return match.cwd;
+      if (strict) {
+        throw new Error(
+          match.cwd
+            ? `[BLOCKED] Working Directory for app '${match.id}' does not exist: '${match.cwd}'.`
+            : `[BLOCKED] App '${match.id}' has no Working Directory configured. Set it in Apps & Env (refusing to fall back to another app).`
+        );
+      }
+      return fallbackDir;
+    }
+    if (strict && apps.length > 0) {
+      throw new Error(
+        `[BLOCKED] App '${appId}' is not configured in workspace '${profile.name}' (available: ${apps.map((a) => a.id).join(", ")}).`
+      );
+    }
   }
   const firstAppWithCwd = resolveProfileApps(profile).find((a) => a.cwd && fs.existsSync(a.cwd));
   if (firstAppWithCwd) return firstAppWithCwd.cwd;

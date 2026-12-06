@@ -59,7 +59,7 @@ import {
   resolveBacklogApiKey,
 } from "./ticket-intake.js";
 import { appendUsageLog, defaultUsageLogPath, parseUsageLog } from "./usage-log.js";
-import { launchBrowser, VisualVerifyDriver } from "./visual-driver.js";
+import { launchBrowser, loadRemappedStorageState, VisualVerifyDriver } from "./visual-driver.js";
 
 const CLI_OPTIONS = {
   help: { type: "boolean", short: "h", default: false },
@@ -645,7 +645,10 @@ async function cmdAuthSave(flags: CliFlags): Promise<void> {
         }
       };
       page.on("load", () => void pollState());
-      const interval = setInterval(() => void pollState(), 750);
+      page.on("framenavigated", (frame) => {
+        if (frame === page.mainFrame()) void pollState();
+      });
+      const interval = setInterval(() => void pollState(), 350);
       try {
         await new Promise<void>((resolve) => {
           page.once("close", () => resolve());
@@ -708,12 +711,23 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   } catch {
     cfg = null;
   }
-  const activeProfile = cfg
-    ? (flags.profile ? cfg.profiles.find((p) => p.id === flags.profile) : null) || getActiveProfile(cfg)
-    : null;
+  let activeProfile: ReturnType<typeof getActiveProfile> | null = null;
+  if (cfg) {
+    if (flags.profile) {
+      const matched = cfg.profiles.find((p) => p.id === flags.profile);
+      if (!matched) {
+        const available = cfg.profiles.map((p) => p.id).join(", ") || "(none)";
+        throw new Error(`[BLOCKED] Profile '${flags.profile}' not found in config (available: ${available}).`);
+      }
+      activeProfile = matched;
+    } else {
+      activeProfile = getActiveProfile(cfg);
+    }
+  }
 
   const explicitAppSpecs = parseAppSpecs(flags.app);
-  const requestedAppIds = parseCsvOrigins(flags.apps).map((s) => s.toLowerCase());
+  const explicitById = new Map(explicitAppSpecs.map((s) => [s.id, s]));
+  const requestedAppIds = [...new Set(parseCsvOrigins(flags.apps).map((s) => s.toLowerCase()))];
   const resolvedAppInputs: EnvAppInput[] = [];
 
   if (requestedAppIds.length > 0) {
@@ -722,29 +736,33 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     }
     for (const appId of requestedAppIds) {
       const appCfg = resolveProfileApp(activeProfile, appId);
-      if (!appCfg.url) {
+      const override = explicitById.get(appCfg.id.toLowerCase());
+      const effectiveUrl = override?.url || appCfg.url;
+      if (!effectiveUrl) {
         throw new Error(
           `[BLOCKED] App '${appCfg.id}' in workspace '${activeProfile.name}' has no URL configured. Set its URL in Apps & Environments.`
         );
       }
       resolvedAppInputs.push({
         id: appCfg.id,
-        url: appCfg.url,
-        healthUrl: appCfg.healthUrl || undefined,
+        url: effectiveUrl,
+        healthUrl: override ? undefined : appCfg.healthUrl || undefined,
         cmd: appCfg.cmd || undefined,
         cwd: appCfg.cwd || undefined,
         storageState: appCfg.storageState || undefined,
       });
+      explicitById.delete(appCfg.id.toLowerCase());
     }
-  } else if (explicitAppSpecs.length > 0) {
-    for (const spec of explicitAppSpecs) {
+  }
+  if (explicitById.size > 0) {
+    for (const spec of explicitById.values()) {
       const profileMatch = activeProfile
         ? resolveProfileApps(activeProfile).find((a) => a.id.toLowerCase() === spec.id)
         : undefined;
       resolvedAppInputs.push({
         id: spec.id,
         url: spec.url,
-        healthUrl: profileMatch?.healthUrl || undefined,
+        healthUrl: undefined,
         cmd: profileMatch?.cmd || undefined,
         cwd: profileMatch?.cwd || undefined,
         storageState: profileMatch?.storageState || undefined,
@@ -810,6 +828,14 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
   if (storageState && !fs.existsSync(storageState)) {
     throw new Error(`Storage state not found: ${storageState}. Run 'pr-delivery auth-save' first.`);
   }
+  for (const app of resolvedAppInputs) {
+    const appState = expandHomePath(app.storageState);
+    if (appState && !fs.existsSync(appState)) {
+      throw new Error(
+        `[BLOCKED] Storage state for app '${app.id}' not found at '${appState}'. Run Save Auth for '${app.id}' first.`
+      );
+    }
+  }
 
   const mod = (await import(pathToFileURL(absScript).href)) as Partial<VerifyScriptModule>;
   if (typeof mod.run !== "function") {
@@ -849,10 +875,18 @@ async function cmdVerify(positional: string[], flags: CliFlags): Promise<void> {
     const browser = await launchBrowser(playwright, { headless: !flags.headed });
     activeBrowser = browser;
     const viewport = { width: 1280, height: 720 };
+    const firstAppMeta = Object.values(envMeta.apps || {})[0];
+    const resolvedContextState = storageState
+      ? loadRemappedStorageState(
+          storageState,
+          firstAppMeta?.origin || new URL(envMeta.feUrl).origin,
+          firstAppMeta?.originalOrigin
+        )
+      : undefined;
     const context = await browser.newContext({
       viewport,
       recordVideo: { dir: outDir, size: viewport },
-      ...(storageState ? { storageState } : {}),
+      ...(resolvedContextState ? { storageState: resolvedContextState } : {}),
     });
     const page = await context.newPage();
     const driver = new VisualVerifyDriver(page, {

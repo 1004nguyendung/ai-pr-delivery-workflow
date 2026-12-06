@@ -213,6 +213,40 @@ function renderRunnerScopeControls() {
   if (prev && [...repoSel.options].some((o) => o.value === prev)) {
     repoSel.value = prev;
   }
+  syncRepoInputAndAuthButton();
+}
+
+function resolveAuthButtonTargetApp() {
+  const p = getActiveProfile();
+  if (!p) return null;
+  const apps = getEffectiveApps(p);
+  if (apps.length === 0) return null;
+  const chipSelected = [...state.selectedVerifyApps][0];
+  if (chipSelected) return apps.find((a) => a.id === chipSelected) || apps[0];
+  const layer = selectedRepoLayer();
+  if (layer && layer !== "be" && layer !== "fe") {
+    return apps.find((a) => a.id === layer) || apps[0];
+  }
+  return apps[0];
+}
+
+function syncRepoInputAndAuthButton() {
+  const p = getActiveProfile();
+  if (!p) return;
+  const apps = getEffectiveApps(p);
+  const layer = selectedRepoLayer();
+  const matchedApp = apps.find((a) => a.id === layer);
+  const nextRepo = matchedApp?.repo || p.repo || "";
+  const repoInput = $("run-repo");
+  if (repoInput && (!repoInput.value.trim() || repoInput.dataset.autoFilled === "true")) {
+    repoInput.value = nextRepo;
+    repoInput.dataset.autoFilled = "true";
+  }
+  const authBtn = $("btn-auth-save");
+  const authTarget = resolveAuthButtonTargetApp();
+  if (authBtn) {
+    authBtn.textContent = authTarget ? `Save Auth (${authTarget.name || authTarget.id})` : "Save App Auth";
+  }
 }
 
 function renderAppsRegistryEditor() {
@@ -396,7 +430,9 @@ function populateEnvForm() {
   bkInput.placeholder = state.config.integrations?.backlogApiKeySet
     ? "Saved securely (leave blank to keep)"
     : "Paste Backlog API key (mode 0600)";
-  $("run-repo").value = p.repo || "";
+  const repoInput = $("run-repo");
+  repoInput.value = p.repo || "";
+  repoInput.dataset.autoFilled = "true";
   renderAppsRegistryEditor();
   renderRunnerScopeControls();
   setDirty(false);
@@ -473,12 +509,22 @@ $("btn-discard-env").addEventListener("click", async () => {
 });
 
 $("header-profile-select").addEventListener("change", async (e) => {
-  if (state.envDirty && !window.confirm("Discard unsaved edits and switch workspace?")) {
-    e.target.value = state.config.activeProfileId;
-    return;
+  const nextProfileId = e.target.value;
+  if (state.envDirty) {
+    if (!window.confirm("Discard unsaved edits and switch workspace?")) {
+      e.target.value = state.config.activeProfileId;
+      return;
+    }
+    try {
+      const fresh = await api("/api/config");
+      state.config = fresh.config;
+    } catch (err) {
+      showToast(err.message, true);
+      return;
+    }
   }
   try {
-    state.config.activeProfileId = e.target.value;
+    state.config.activeProfileId = nextProfileId;
     state.selectedVerifyApps.clear();
     await persistConfig(`Switched workspace -> ${getActiveProfile().name}`);
     pingHealth();
@@ -511,7 +557,16 @@ $("btn-clear-webhook").addEventListener("click", async () => {
 });
 
 $("btn-new-profile").addEventListener("click", async () => {
-  if (state.envDirty && !window.confirm("Discard unsaved edits and create a new workspace?")) return;
+  if (state.envDirty) {
+    if (!window.confirm("Discard unsaved edits and create a new workspace?")) return;
+    try {
+      const fresh = await api("/api/config");
+      state.config = fresh.config;
+    } catch (err) {
+      showToast(err.message, true);
+      return;
+    }
+  }
   try {
     const existingIds = new Set(state.config.profiles.map((p) => p.id));
     let idx = state.config.profiles.length + 1;
@@ -573,6 +628,10 @@ function renderOpenSpecSummary() {
   const box = $("openspec-summary");
   const data = state.openspec;
   if (!data) return;
+  if (data.missingWorkingDir) {
+    box.textContent = data.error || `App '${data.appId}' has no Working Directory configured. Set it in Apps & Env.`;
+    return;
+  }
   const scopeTag = data.isWorkflowSelfRepo
     ? `${data.projectDir} (workflow repo — set App / BE Working Directory in Apps & Env)`
     : data.projectDir;
@@ -620,7 +679,16 @@ async function loadOpenSpec() {
   }
 }
 
-$("run-repo-layer").addEventListener("change", loadOpenSpec);
+$("run-repo").addEventListener("input", (e) => {
+  e.target.dataset.autoFilled = "false";
+});
+$("run-repo-layer").addEventListener("change", () => {
+  syncRepoInputAndAuthButton();
+  loadOpenSpec();
+});
+$("run-port-policy").addEventListener("change", (e) => {
+  $("badge-port-policy").textContent = `port: ${e.target.value}`;
+});
 $("openspec-change-select").addEventListener("change", renderOpenSpecSummary);
 $("btn-refresh-openspec").addEventListener("click", loadOpenSpec);
 $("btn-run-openspec").addEventListener("click", () =>
@@ -879,6 +947,7 @@ $("btn-run-intake").addEventListener("click", () =>
     repo: $("run-repo").value.trim(),
     prNumber: $("run-pr").value.trim(),
     strict: $("run-strict").checked,
+    repoLayer: selectedRepoLayer(),
   })
 );
 $("btn-run-reply").addEventListener("click", () => {
@@ -915,8 +984,8 @@ $("btn-run-verify").addEventListener("click", () =>
 );
 $("btn-run-demo").addEventListener("click", () => triggerAction("visual-verify-demo", {}));
 $("btn-auth-save").addEventListener("click", () => {
-  const selectedApp = [...state.selectedVerifyApps][0] || (selectedRepoLayer() !== "be" && selectedRepoLayer() !== "fe" ? selectedRepoLayer() : "");
-  triggerAction("auth-save", selectedApp ? { appId: selectedApp } : {});
+  const target = resolveAuthButtonTargetApp();
+  triggerAction("auth-save", target && target.id !== "default" ? { appId: target.id } : {});
 });
 $("btn-auth-save-github").addEventListener("click", () => triggerAction("auth-save", { target: "github" }));
 $("btn-run-sec").addEventListener("click", () =>
@@ -1087,9 +1156,15 @@ function renderSelectedEvidence(runId) {
   const env = run.networkProof?.environment;
   const audit = run.networkProof?.audit;
   if (env) {
+    const appEntries = Object.values(env.apps || {});
+    const feItems =
+      appEntries.length > 1
+        ? appEntries.map((a) => [`${a.id}: ${a.url}`, "tag-neutral"])
+        : [[`FE: ${env.feUrl}`, "tag-neutral"]];
     const items = [
       [`Mode: ${env.envMode}`, "tag-neutral"],
-      [`FE: ${env.feUrl}`, "tag-neutral"],
+      ...(env.portPolicy ? [[`Port: ${env.portPolicy}`, "tag-neutral"]] : []),
+      ...feItems,
       [`BE: ${env.beUrl}`, "tag-neutral"],
       [`API Calls: ${audit?.totalApiCalls ?? 0}`, "tag-accent"],
       [`Origin: ${audit?.originValid ? "VERIFIED" : "MISMATCH"}`, audit?.originValid ? "tag-ok" : "tag-fail"],

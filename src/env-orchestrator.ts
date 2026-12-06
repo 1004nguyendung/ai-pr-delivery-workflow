@@ -12,6 +12,7 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 
 export type EnvMode = "deployed" | "fe-local-be-dev" | "fullstack-local";
@@ -71,6 +72,7 @@ export interface ValidatedEnvApp {
   id: string;
   url: string;
   origin: string;
+  originalOrigin?: string;
   storageState?: string;
 }
 
@@ -296,15 +298,33 @@ export function inspectPortOwner(port: number): PortOwnerInfo | null {
   }
 }
 
+export function isPidInProcessGroup(pid: number, pgid: number): boolean {
+  if (!Number.isInteger(pid) || !Number.isInteger(pgid) || pid <= 0 || pgid <= 0) return false;
+  if (pid === pgid) return true;
+  if (process.platform === "win32") return true;
+  try {
+    const out = execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+    return Number(out) === pgid;
+  } catch {
+    return false;
+  }
+}
+
 export function isCwdMatchingTarget(ownerCwd: string | null, expectedCwd: string | undefined): boolean {
-  if (!ownerCwd || !expectedCwd) return true;
+  if (!expectedCwd) return true;
+  if (!ownerCwd) return false;
   const canonOwner = canonicalPathSafe(ownerCwd);
   const canonExpected = canonicalPathSafe(expectedCwd);
-  return (
-    canonOwner === canonExpected ||
-    canonOwner.startsWith(canonExpected + path.sep) ||
-    canonExpected.startsWith(canonOwner + path.sep)
-  );
+  if (canonOwner === canonExpected) return true;
+  const rootPath = path.parse(canonOwner).root;
+  const homePath = canonicalPathSafe(os.homedir());
+  if (canonOwner === rootPath || canonOwner === homePath) return false;
+  if (canonExpected === rootPath || canonExpected === homePath) return false;
+  return canonOwner.startsWith(canonExpected + path.sep) || canonExpected.startsWith(canonOwner + path.sep);
 }
 
 export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
@@ -345,6 +365,7 @@ export function validateEnvConfig(cfg: EnvConfigInput): ValidatedEnvConfig {
       id: cleanId,
       url: app.url,
       origin: parsedApp.origin,
+      originalOrigin: parsedApp.origin,
       ...(app.storageState ? { storageState: app.storageState } : {}),
     };
     if (!feOrigins.includes(parsedApp.origin)) feOrigins.push(parsedApp.origin);
@@ -608,50 +629,72 @@ export class EnvOrchestrator {
         label,
       });
       const entry = this.children[this.children.length - 1];
-      await waitForUrl(nextHealth, {
-        timeoutMs,
-        label,
-        child,
-        getOutputTail: entry?.getTail,
-      });
+      try {
+        await waitForUrl(nextHealth, {
+          timeoutMs,
+          label,
+          child,
+          getOutputTail: entry?.getTail,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `${msg}\n(Hint: ephemeral mode requires your start command to bind $PORT, e.g. 'yarn dev --port $PORT --strictPort'.)`
+        );
+      }
       return { url: nextUrl, healthUrl: nextHealth };
     }
 
+    const reclaimOccupiedPort = async (owner: PortOwnerInfo, port: number): Promise<void> => {
+      console.log(
+        `[ENV] Replacing foreign process on port ${port} (pid ${owner.pid}, cwd '${owner.cwd || "unknown"}') for ${label}`
+      );
+      try {
+        process.kill(owner.pid, "SIGTERM");
+      } catch {
+        // already exited
+      }
+      const releaseDeadline = Date.now() + 2500;
+      while (Date.now() < releaseDeadline) {
+        if (!inspectPortOwner(port)) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      if (inspectPortOwner(port)) {
+        try {
+          process.kill(owner.pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    };
+
     const expectedPort = extractUrlPort(healthUrl) || extractUrlPort(targetUrl);
     const probe = await probeHttp(healthUrl, 2000);
+    const owner = expectedPort ? inspectPortOwner(expectedPort) : null;
     if (probe.ok) {
-      const owner = expectedPort ? inspectPortOwner(expectedPort) : null;
       if (owner && expectedPort && cwd && !isCwdMatchingTarget(owner.cwd, cwd)) {
         if (portPolicy === "replace") {
-          console.log(
-            `[ENV] Replacing foreign process on port ${expectedPort} (pid ${owner.pid}, cwd '${owner.cwd || "unknown"}') for ${label}`
-          );
-          try {
-            process.kill(owner.pid, "SIGTERM");
-          } catch {
-            // already exited
-          }
-          const releaseDeadline = Date.now() + 2500;
-          while (Date.now() < releaseDeadline) {
-            if (!inspectPortOwner(expectedPort)) break;
-            await new Promise((r) => setTimeout(r, 120));
-          }
-          if (inspectPortOwner(expectedPort)) {
-            try {
-              process.kill(owner.pid, "SIGKILL");
-            } catch {
-              // ignore
-            }
-            await new Promise((r) => setTimeout(r, 200));
-          }
+          await reclaimOccupiedPort(owner, expectedPort);
         } else if (!allowForeignPort) {
           throw new Error(
             `[BLOCKED] Port ${expectedPort} for ${label} is occupied by PID ${owner.pid} running from '${owner.cwd || "unknown"}' (expected '${canonicalPathSafe(cwd)}'). Stop that process, use --port-policy ephemeral for parallel sub-agents, or pass --allow-foreign-port.`
           );
+        } else {
+          console.log(`[ENV OK] ${label} ready: ${healthUrl} (foreign pid ${owner.pid} allowed via --allow-foreign-port)`);
+          return { url: targetUrl, healthUrl };
         }
       } else {
         console.log(`[ENV OK] ${label} ready: ${healthUrl}${owner ? ` (pid ${owner.pid} verified)` : ""}`);
         return { url: targetUrl, healthUrl };
+      }
+    } else if (owner && expectedPort) {
+      if (portPolicy === "replace") {
+        await reclaimOccupiedPort(owner, expectedPort);
+      } else if (!allowForeignPort) {
+        throw new Error(
+          `[BLOCKED] Port ${expectedPort} for ${label} is already occupied by PID ${owner.pid} running from '${owner.cwd || "unknown"}' and health probe failed (${probe.error || `HTTP ${probe.status}`}). Stop that process, use --port-policy ephemeral, or --port-policy replace.`
+        );
       }
     }
 
@@ -678,6 +721,14 @@ export class EnvOrchestrator {
       child,
       getOutputTail: entry?.getTail,
     });
+    if (expectedPort && child.pid && process.platform !== "win32") {
+      const postOwner = inspectPortOwner(expectedPort);
+      if (postOwner && !isPidInProcessGroup(postOwner.pid, child.pid) && cwd && !isCwdMatchingTarget(postOwner.cwd, cwd)) {
+        throw new Error(
+          `[BLOCKED] Spawned ${label} did not claim port ${expectedPort} (port is held by foreign PID ${postOwner.pid} in '${postOwner.cwd || "unknown"}'). Use '--strictPort' so the dev server never silently shifts ports.`
+        );
+      }
+    }
     console.log(`[ENV OK] ${label} ready: ${healthUrl}`);
     return { url: targetUrl, healthUrl };
   }
@@ -753,10 +804,12 @@ export class EnvOrchestrator {
       }
 
       const origin = normalizeOrigin(finalUrl);
+      const originalOrigin = normalizeOrigin(app.url);
       resolvedApps[cleanId] = {
         id: cleanId,
         url: finalUrl,
         origin,
+        originalOrigin,
         ...(app.storageState ? { storageState: app.storageState } : {}),
       };
       if (!feOrigins.includes(origin)) feOrigins.push(origin);

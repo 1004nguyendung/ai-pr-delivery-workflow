@@ -99,6 +99,8 @@ export const title = ${JSON.stringify(`OpenSpec Visual Verification: ${specName}
 
 export async function run(page, driver, env) {
   await page.goto(env.feUrl, { waitUntil: "networkidle" });
+  // Multi-app portal switch example (when running with --apps advertiser,publisher,admin):
+  // await driver.switchApp("publisher", { routePath: "/dashboard", waitUntil: "networkidle" });
 
 ${blocks}
 }
